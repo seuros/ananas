@@ -1,0 +1,56 @@
+# Outer virtual server for the refbox EAP lab. Rendered to
+# run/raddb/sites-enabled/default, replacing the distro file.
+#
+# Kept deliberately small: files for the users file, eap for the 802.1X
+# methods, pap for TTLS-PAP inner authentication. No SQL/LDAP/system auth, so
+# nothing needs root or a database.
+
+server default {
+	listen {
+		type = auth
+		ipaddr = @BIND@
+		port = @AUTHPORT@
+	}
+
+	listen {
+		type = acct
+		ipaddr = @BIND@
+		port = @ACCTPORT@
+	}
+
+	authorize {
+		files
+		eap {
+			ok = return
+		}
+		pap
+	}
+
+	authenticate {
+		Auth-Type PAP {
+			pap
+		}
+		Auth-Type MS-CHAP {
+			mschap
+		}
+		eap
+	}
+
+	preacct {
+		preprocess
+		acct_unique
+		files
+	}
+
+	accounting {
+		detail
+	}
+
+	post-auth {
+		Post-Auth-Type REJECT {
+			attr_filter.access_reject
+			eap
+			remove_reply_message_if_eap
+		}
+	}
+}

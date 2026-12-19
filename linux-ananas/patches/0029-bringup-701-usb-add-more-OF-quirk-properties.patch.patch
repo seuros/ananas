@@ -1,0 +1,28 @@
+From 9fc4b733c70487ceb6080c0ff136f645f79fa357 Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 09:00:41 +0000
+Subject: [PATCH 29/41] bringup: 701-usb-add-more-OF-quirk-properties.patch
+
+---
+ drivers/usb/host/ehci-platform.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/usb/host/ehci-platform.c b/drivers/usb/host/ehci-platform.c
+index f61f095cedab..22fc57b903f8 100644
+--- a/drivers/usb/host/ehci-platform.c
++++ b/drivers/usb/host/ehci-platform.c
+@@ -282,6 +282,11 @@ static int ehci_platform_probe(struct platform_device *dev)
+ 	ehci = hcd_to_ehci(hcd);
+ 
+ 	if (pdata == &ehci_platform_defaults && dev->dev.of_node) {
++		of_property_read_u32(dev->dev.of_node, "caps-offset", &pdata->caps_offset);
++
++		if (of_property_read_bool(dev->dev.of_node, "has-synopsys-hc-bug"))
++			pdata->has_synopsys_hc_bug = 1;
++
+ 		if (of_property_read_bool(dev->dev.of_node, "big-endian-regs"))
+ 			ehci->big_endian_mmio = 1;
+ 
+-- 
+2.56.1
+

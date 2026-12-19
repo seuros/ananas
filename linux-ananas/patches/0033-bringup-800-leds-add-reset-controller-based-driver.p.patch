@@ -1,0 +1,48 @@
+From e629f530be8589e353856515067cb3b2c25ab5f8 Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 09:00:42 +0000
+Subject: [PATCH 33/41] bringup:
+ 800-leds-add-reset-controller-based-driver.patch
+
+---
+ drivers/leds/Kconfig  | 11 +++++++++++
+ drivers/leds/Makefile |  1 +
+ 2 files changed, 12 insertions(+)
+
+diff --git a/drivers/leds/Kconfig b/drivers/leds/Kconfig
+index 7ec2c8d78542..bb01d9b96f8d 100644
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -1062,6 +1062,17 @@ source "drivers/leds/flash/Kconfig"
+ comment "RGB LED drivers"
+ source "drivers/leds/rgb/Kconfig"
+ 
++config LEDS_RESET
++	tristate "LED support for reset-controller API"
++	depends on LEDS_CLASS
++	depends on RESET_CONTROLLER
++	help
++	  This option enables support for LEDs connected to pins driven by reset
++	  controllers. Yes, DNI actual built HW like that.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called leds-reset.
++
+ comment "LED Triggers"
+ source "drivers/leds/trigger/Kconfig"
+ 
+diff --git a/drivers/leds/Makefile b/drivers/leds/Makefile
+index 4d4b089156e2..359080c929ad 100644
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -101,6 +101,7 @@ obj-$(CONFIG_LEDS_UPBOARD)		+= leds-upboard.o
+ obj-$(CONFIG_LEDS_WM831X_STATUS)	+= leds-wm831x-status.o
+ obj-$(CONFIG_LEDS_WM8350)		+= leds-wm8350.o
+ obj-$(CONFIG_LEDS_WRAP)			+= leds-wrap.o
++obj-$(CONFIG_LEDS_RESET)		+= leds-reset.o
+ 
+ # Kinetic ExpressWire Protocol
+ obj-$(CONFIG_LEDS_EXPRESSWIRE)		+= leds-expresswire.o
+-- 
+2.56.1
+

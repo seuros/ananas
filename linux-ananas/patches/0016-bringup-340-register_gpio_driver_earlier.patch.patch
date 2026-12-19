@@ -1,0 +1,29 @@
+From 365147a7929ccf91ae25f4719c55f9ac7f183098 Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 09:00:39 +0000
+Subject: [PATCH 16/41] bringup: 340-register_gpio_driver_earlier.patch
+
+---
+ drivers/gpio/gpio-ath79.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpio/gpio-ath79.c b/drivers/gpio/gpio-ath79.c
+index 423e6399b6f6..e90c11d9e010 100644
+--- a/drivers/gpio/gpio-ath79.c
++++ b/drivers/gpio/gpio-ath79.c
+@@ -338,7 +338,11 @@ static struct platform_driver ath79_gpio_driver = {
+ 	.probe = ath79_gpio_probe,
+ };
+ 
+-module_platform_driver(ath79_gpio_driver);
++static int __init ath79_gpio_init(void)
++{
++	return platform_driver_register(&ath79_gpio_driver);
++}
++postcore_initcall(ath79_gpio_init);
+ 
+ MODULE_DESCRIPTION("Atheros AR71XX/AR724X/AR913X GPIO API support");
+ MODULE_LICENSE("GPL v2");
+-- 
+2.56.1
+

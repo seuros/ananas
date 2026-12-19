@@ -1,0 +1,28 @@
+# inner-tunnel virtual server, referenced by peap/ttls virtual_server in the
+# eap module. Rendered to run/raddb/sites-enabled/inner-tunnel.
+
+server inner-tunnel {
+	authorize {
+		files
+		eap {
+			ok = return
+		}
+		pap
+	}
+
+	authenticate {
+		Auth-Type PAP {
+			pap
+		}
+		Auth-Type MS-CHAP {
+			mschap
+		}
+		eap
+	}
+
+	post-auth {
+		Post-Auth-Type REJECT {
+			eap
+		}
+	}
+}

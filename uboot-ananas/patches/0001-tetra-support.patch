@@ -1,0 +1,3042 @@
+diff --git a/arch/mips/dts/hak5_tetra.dts b/arch/mips/dts/hak5_tetra.dts
+new file mode 100644
+index 00000000000..dba4d2740db
+--- /dev/null
++++ b/arch/mips/dts/hak5_tetra.dts
+@@ -0,0 +1,80 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Copyright (C) 2025 Hak5 WiFi Pineapple TETRA
++ */
++
++/dts-v1/;
++#include "ar934x.dtsi"
++
++/ {
++	model = "Hak5 WiFi Pineapple TETRA";
++	compatible = "hak5,tetra", "qca,ar934x";
++
++	aliases {
++		serial0 = &uart0;
++		spi0 = &spi0;
++		ethernet0 = &gmac0;
++		ethernet1 = &gmac1;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++};
++
++&ehci0 {
++	status = "okay";
++};
++
++/*
++ * TETRA ethernet: AR934x built-in AR8229 switch
++ * MDIO bus is physically on GMAC1's registers (0x1a000000)
++ * PHY0-3 = LAN ports, PHY4 = WAN port
++ *
++ * gmac0 (WAN) connects to switch PHY4 via MII
++ * gmac1 (LAN) connects to switch CPU port via GMII
++ * Both access PHYs through gmac1's MDIO bus
++ */
++&gmac0 {
++	phy-mode = "mii";
++	phy = <&swphy4>;
++	status = "okay";
++};
++
++&gmac1 {
++	phy-mode = "gmii";
++	status = "okay";
++
++	gmac-config {
++		switch-phy-swap = <0>;
++		switch-only-mode = <1>;
++	};
++
++	mdio {
++		swphy4: ethernet-phy@4 {
++			reg = <4>;
++		};
++	};
++};
++
++&spi0 {
++	spi-max-frequency = <25000000>;
++	status = "okay";
++	spi-flash@0 {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		compatible = "jedec,spi-nor";
++		memory-map = <0x9f000000 0x00100000>;
++		spi-max-frequency = <25000000>;
++		reg = <0>;
++	};
++};
++
++&uart0 {
++	clock-frequency = <40000000>;
++	status = "okay";
++};
++
++&xtal {
++	clock-frequency = <40000000>;
++};
+diff --git a/arch/mips/mach-ath79/Kconfig b/arch/mips/mach-ath79/Kconfig
+index 2fa628568aa..d6743bb730d 100644
+--- a/arch/mips/mach-ath79/Kconfig
++++ b/arch/mips/mach-ath79/Kconfig
+@@ -62,11 +62,16 @@ config BOARD_TPLINK_WDR4300
+ 	bool "TP-Link WDR4300 Board"
+ 	select SOC_AR934X
+ 
++config BOARD_HAK5_TETRA
++	bool "Hak5 WiFi Pineapple TETRA"
++	select SOC_AR934X
++
+ endchoice
+ 
+ source "board/qca/ap121/Kconfig"
+ source "board/qca/ap143/Kconfig"
+ source "board/qca/ap152/Kconfig"
+ source "board/tplink/wdr4300/Kconfig"
++source "board/hak5/tetra/Kconfig"
+ 
+ endmenu
+diff --git a/arch/mips/mach-ath79/reset.c b/arch/mips/mach-ath79/reset.c
+index 62da8b92a7d..847936cd5c9 100644
+--- a/arch/mips/mach-ath79/reset.c
++++ b/arch/mips/mach-ath79/reset.c
+@@ -7,17 +7,23 @@
+ #include <linux/bitops.h>
+ #include <linux/delay.h>
+ #include <linux/errno.h>
++#include <linux/libfdt.h>
++#include <string.h>
+ #include <asm/io.h>
+ #include <asm/addrspace.h>
+ #include <asm/types.h>
++#include <asm/global_data.h>
+ #include <mach/ath79.h>
+ #include <mach/ar71xx_regs.h>
+ 
++DECLARE_GLOBAL_DATA_PTR;
++
+ /* QCA956X ETH_SGMII_SERDES Registers */
+ #define SGMII_SERDES_RES_CALIBRATION_LSB 23
+ #define SGMII_SERDES_RES_CALIBRATION_MASK 0x07800000
+-#define SGMII_SERDES_RES_CALIBRATION_SET(x) \
+-	(((x) << SGMII_SERDES_RES_CALIBRATION_LSB) & SGMII_SERDES_RES_CALIBRATION_MASK)
++#define SGMII_SERDES_RES_CALIBRATION_SET(x)          \
++	(((x) << SGMII_SERDES_RES_CALIBRATION_LSB) & \
++	 SGMII_SERDES_RES_CALIBRATION_MASK)
+ #define SGMII_SERDES_CDR_BW_LSB 1
+ #define SGMII_SERDES_CDR_BW_MASK 0x00000006
+ #define SGMII_SERDES_CDR_BW_SET(x) \
+@@ -32,8 +38,9 @@
+ 	(((x) << SGMII_SERDES_PLL_BW_LSB) & SGMII_SERDES_PLL_BW_MASK)
+ #define SGMII_SERDES_EN_SIGNAL_DETECT_LSB 16
+ #define SGMII_SERDES_EN_SIGNAL_DETECT_MASK 0x00010000
+-#define SGMII_SERDES_EN_SIGNAL_DETECT_SET(x) \
+-	(((x) << SGMII_SERDES_EN_SIGNAL_DETECT_LSB) & SGMII_SERDES_EN_SIGNAL_DETECT_MASK)
++#define SGMII_SERDES_EN_SIGNAL_DETECT_SET(x)          \
++	(((x) << SGMII_SERDES_EN_SIGNAL_DETECT_LSB) & \
++	 SGMII_SERDES_EN_SIGNAL_DETECT_MASK)
+ #define SGMII_SERDES_FIBER_SDO_LSB 17
+ #define SGMII_SERDES_FIBER_SDO_MASK 0x00020000
+ #define SGMII_SERDES_FIBER_SDO_SET(x) \
+@@ -51,13 +58,86 @@
+ #define SGMII_SERDES_VCO_SLOW_GET(x) \
+ 	(((x) & SGMII_SERDES_VCO_SLOW_MASK) >> SGMII_SERDES_VCO_SLOW_LSB)
+ 
++static void ar934x_fdt_of_bit(const void *fdt, int node, const char *prop,
++			      u32 *reg, u32 mask)
++{
++	const fdt32_t *val;
++	int len;
++
++	val = fdt_getprop(fdt, node, prop, &len);
++	if (!val)
++		return;
++
++	if (!len || fdt32_to_cpu(*val))
++		*reg |= mask;
++	else
++		*reg &= ~mask;
++}
++
++static void ar934x_apply_gmac_config(const void *fdt, int node, u32 *reg)
++{
++	int cfg_node;
++
++	cfg_node = fdt_subnode_offset(fdt, node, "gmac-config");
++	if (cfg_node < 0)
++		return;
++
++	ar934x_fdt_of_bit(fdt, cfg_node, "switch-phy-swap", reg,
++			  AR934X_ETH_CFG_SW_PHY_SWAP);
++	ar934x_fdt_of_bit(fdt, cfg_node, "switch-only-mode", reg,
++			  AR934X_ETH_CFG_SW_ONLY_MODE);
++}
++
++static u32 ar934x_gmac_eth_cfg(void)
++{
++	u32 cfg = AR934X_ETH_CFG_RGMII_GMAC0;
++#if CONFIG_IS_ENABLED(OF_CONTROL)
++	const void *fdt = gd->fdt_blob;
++	const fdt32_t *reg;
++	const char *phy_mode;
++	int node = -1;
++	int len;
++
++	if (!fdt || fdt_check_header(fdt))
++		return cfg;
++
++	while ((node = fdt_node_offset_by_compatible(fdt, node,
++						     "qca,ag934x-mac")) >= 0) {
++		ar934x_apply_gmac_config(fdt, node, &cfg);
++
++		reg = fdt_getprop(fdt, node, "reg", &len);
++		if (!reg || len < sizeof(*reg))
++			continue;
++
++		if (fdt32_to_cpu(*reg) != AR71XX_GE0_BASE)
++			continue;
++
++		cfg &= ~(AR934X_ETH_CFG_RGMII_GMAC0 |
++			 AR934X_ETH_CFG_MII_GMAC0 |
++			 AR934X_ETH_CFG_GMII_GMAC0 |
++			 AR934X_ETH_CFG_RMII_GMAC0);
++
++		phy_mode = fdt_getprop(fdt, node, "phy-mode", NULL);
++		if (phy_mode && !strcmp(phy_mode, "mii"))
++			cfg |= AR934X_ETH_CFG_MII_GMAC0;
++		else if (phy_mode && !strcmp(phy_mode, "gmii"))
++			cfg |= AR934X_ETH_CFG_GMII_GMAC0;
++		else if (phy_mode && !strcmp(phy_mode, "rmii"))
++			cfg |= AR934X_ETH_CFG_RMII_GMAC0;
++		else
++			cfg |= AR934X_ETH_CFG_RGMII_GMAC0;
++	}
++#endif
++
++	return cfg;
++}
++
+ void _machine_restart(void)
+ {
+ 	void __iomem *base;
+ 	u32 reg = 0;
+ 
+-	base = map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE,
+-			   MAP_NOCACHE);
++	base = map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE, MAP_NOCACHE);
+ 	if (soc_is_ar71xx())
+ 		reg = AR71XX_RESET_REG_RESET_MODULE;
+ 	else if (soc_is_ar724x())
+@@ -89,8 +169,7 @@ u32 ath79_get_bootstrap(void)
+ 	void __iomem *base;
+ 	u32 reg = 0;
+ 
+-	base = map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE,
+-			   MAP_NOCACHE);
++	base = map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE, MAP_NOCACHE);
+ 	if (soc_is_ar933x())
+ 		reg = AR933X_RESET_REG_BOOTSTRAP;
+ 	else if (soc_is_ar934x())
+@@ -112,12 +191,12 @@ u32 ath79_get_bootstrap(void)
+ 
+ static int eth_init_ar933x(void)
+ {
+-	void __iomem *rregs = map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE,
+-					  MAP_NOCACHE);
+-	void __iomem *pregs = map_physmem(AR71XX_PLL_BASE, AR71XX_PLL_SIZE,
+-					  MAP_NOCACHE);
+-	void __iomem *gregs = map_physmem(AR933X_GMAC_BASE, AR933X_GMAC_SIZE,
+-					  MAP_NOCACHE);
++	void __iomem *rregs =
++		map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE, MAP_NOCACHE);
++	void __iomem *pregs =
++		map_physmem(AR71XX_PLL_BASE, AR71XX_PLL_SIZE, MAP_NOCACHE);
++	void __iomem *gregs =
++		map_physmem(AR933X_GMAC_BASE, AR933X_GMAC_SIZE, MAP_NOCACHE);
+ 	const u32 mask = AR933X_RESET_GE0_MAC | AR933X_RESET_GE0_MDIO |
+ 			 AR933X_RESET_GE1_MAC | AR933X_RESET_GE1_MDIO |
+ 			 AR933X_RESET_ETH_SWITCH |
+@@ -128,8 +207,8 @@ static int eth_init_ar933x(void)
+ 	mdelay(10);
+ 
+ 	/* Get Atheros S26 PHY out of reset. */
+-	clrsetbits_be32(pregs + AR933X_PLL_SWITCH_CLOCK_CONTROL_REG,
+-			0x1f, 0x10);
++	clrsetbits_be32(pregs + AR933X_PLL_SWITCH_CLOCK_CONTROL_REG, 0x1f,
++			0x10);
+ 	mdelay(10);
+ 
+ 	setbits_be32(rregs + AR933X_RESET_REG_RESET_MODULE, mask);
+@@ -140,21 +219,22 @@ static int eth_init_ar933x(void)
+ 	/* Configure AR93xx GMAC register. */
+ 	clrsetbits_be32(gregs + AR933X_GMAC_REG_ETH_CFG,
+ 			AR933X_ETH_CFG_MII_GE0_MASTER |
+-			AR933X_ETH_CFG_MII_GE0_SLAVE,
++				AR933X_ETH_CFG_MII_GE0_SLAVE,
+ 			AR933X_ETH_CFG_MII_GE0_SLAVE);
+ 	return 0;
+ }
+ 
+ static int eth_init_ar934x(void)
+ {
+-	void __iomem *rregs = map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE,
+-					  MAP_NOCACHE);
+-	void __iomem *pregs = map_physmem(AR71XX_PLL_BASE, AR71XX_PLL_SIZE,
+-					  MAP_NOCACHE);
+-	void __iomem *gregs = map_physmem(AR934X_GMAC_BASE, AR934X_GMAC_SIZE,
+-					  MAP_NOCACHE);
++	void __iomem *rregs =
++		map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE, MAP_NOCACHE);
++	void __iomem *pregs =
++		map_physmem(AR71XX_PLL_BASE, AR71XX_PLL_SIZE, MAP_NOCACHE);
++	void __iomem *gregs =
++		map_physmem(AR934X_GMAC_BASE, AR934X_GMAC_SIZE, MAP_NOCACHE);
+ 	const u32 mask = AR934X_RESET_GE0_MAC | AR934X_RESET_GE0_MDIO |
+ 			 AR934X_RESET_GE1_MAC | AR934X_RESET_GE1_MDIO |
++			 AR934X_RESET_ETH_SWITCH |
+ 			 AR934X_RESET_ETH_SWITCH_ANALOG;
+ 	u32 reg;
+ 
+@@ -170,15 +250,20 @@ static int eth_init_ar934x(void)
+ 	clrbits_be32(rregs + AR934X_RESET_REG_RESET_MODULE, mask);
+ 	mdelay(1);
+ 
+-	/* Configure AR934x GMAC register. */
+-	writel(AR934X_ETH_CFG_RGMII_GMAC0, gregs + AR934X_GMAC_REG_ETH_CFG);
++	/*
++	 * Match GMAC0 mode and switch wiring to the board DT.  On AR934x
++	 * boards using the built-in AR8229 switch, SW_ONLY_MODE is required
++	 * for the GMAC1-to-switch CPU path.
++	 */
++	reg = ar934x_gmac_eth_cfg();
++	writel(reg, gregs + AR934X_GMAC_REG_ETH_CFG);
+ 	return 0;
+ }
+ 
+ static int eth_init_qca953x(void)
+ {
+-	void __iomem *rregs = map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE,
+-					  MAP_NOCACHE);
++	void __iomem *rregs =
++		map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE, MAP_NOCACHE);
+ 	const u32 mask = QCA953X_RESET_GE0_MAC | QCA953X_RESET_GE0_MDIO |
+ 			 QCA953X_RESET_GE1_MAC | QCA953X_RESET_GE1_MDIO |
+ 			 QCA953X_RESET_ETH_SWITCH_ANALOG |
+@@ -198,12 +283,12 @@ static int qca956x_sgmii_cal(void)
+ 	u32 reg, rev_sgmii_val;
+ 	u32 vco_fast, vco_slow;
+ 	u32 start_val = 0, end_val = 0;
+-	void __iomem *gregs = map_physmem(AR71XX_MII_BASE, AR71XX_MII_SIZE,
+-					  MAP_NOCACHE);
+-	void __iomem *pregs = map_physmem(AR71XX_PLL_BASE, AR71XX_PLL_SIZE,
+-					  MAP_NOCACHE);
+-	void __iomem *rregs = map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE,
+-					  MAP_NOCACHE);
++	void __iomem *gregs =
++		map_physmem(AR71XX_MII_BASE, AR71XX_MII_SIZE, MAP_NOCACHE);
++	void __iomem *pregs =
++		map_physmem(AR71XX_PLL_BASE, AR71XX_PLL_SIZE, MAP_NOCACHE);
++	void __iomem *rregs =
++		map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE, MAP_NOCACHE);
+ 	const u32 mask = QCA956X_RESET_SGMII_ASSERT | QCA956X_RESET_SGMII;
+ 
+ 	writel(BIT(2) | BIT(0), pregs + QCA956X_PLL_ETH_SGMII_SERDES_REG);
+@@ -215,7 +300,7 @@ static int qca956x_sgmii_cal(void)
+ 	/* Set resistor calibration from 0000 to 1111 */
+ 	for (i = 0; i < 0x10; i++) {
+ 		reg = (readl(gregs + QCA956X_GMAC_REG_SGMII_SERDES) &
+-		      ~SGMII_SERDES_RES_CALIBRATION_MASK) |
++		       ~SGMII_SERDES_RES_CALIBRATION_MASK) |
+ 		      SGMII_SERDES_RES_CALIBRATION_SET(i);
+ 		writel(reg, gregs + QCA956X_GMAC_REG_SGMII_SERDES);
+ 
+@@ -241,16 +326,18 @@ static int qca956x_sgmii_cal(void)
+ 		rev_sgmii_val = (start_val + end_val) >> 1;
+ 
+ 	writel((readl(gregs + QCA956X_GMAC_REG_SGMII_SERDES) &
+-	       ~SGMII_SERDES_RES_CALIBRATION_MASK) |
+-	       SGMII_SERDES_RES_CALIBRATION_SET(rev_sgmii_val),
++		~SGMII_SERDES_RES_CALIBRATION_MASK) |
++		       SGMII_SERDES_RES_CALIBRATION_SET(rev_sgmii_val),
+ 	       gregs + QCA956X_GMAC_REG_SGMII_SERDES);
+ 
+ 	writel(BIT(2) | BIT(0), pregs + QCA956X_PLL_ETH_SGMII_SERDES_REG);
+ 
+ 	reg = readl(gregs + QCA956X_GMAC_REG_SGMII_SERDES);
+ 	writel(SGMII_SERDES_CDR_BW_SET(3) | SGMII_SERDES_TX_DR_CTRL_SET(1) |
+-	       SGMII_SERDES_PLL_BW_SET(1) | SGMII_SERDES_EN_SIGNAL_DETECT_SET(1) |
+-	       SGMII_SERDES_FIBER_SDO_SET(1) | SGMII_SERDES_VCO_REG_SET(3) | reg,
++		       SGMII_SERDES_PLL_BW_SET(1) |
++		       SGMII_SERDES_EN_SIGNAL_DETECT_SET(1) |
++		       SGMII_SERDES_FIBER_SDO_SET(1) |
++		       SGMII_SERDES_VCO_REG_SET(3) | reg,
+ 	       gregs + QCA956X_GMAC_REG_SGMII_SERDES);
+ 
+ 	setbits_be32(rregs + QCA956X_RESET_REG_RESET_MODULE, mask);
+@@ -269,19 +356,20 @@ static int qca956x_sgmii_setup(void)
+ 	int i;
+ 	u32 s = 0, reg = 0;
+ 	u32 _regs[] = {
+-		BIT(4),	/* HW_RX_125M_N */
+-		BIT(2),	/* RX_125M_N */
+-		BIT(3),	/* TX_125M_N */
+-		BIT(0),	/* RX_CLK_N */
+-		BIT(1),	/* TX_CLK_N */
++		BIT(4), /* HW_RX_125M_N */
++		BIT(2), /* RX_125M_N */
++		BIT(3), /* TX_125M_N */
++		BIT(0), /* RX_CLK_N */
++		BIT(1), /* TX_CLK_N */
+ 	};
+-	void __iomem *gregs = map_physmem(AR71XX_MII_BASE, AR71XX_MII_SIZE,
+-					  MAP_NOCACHE);
++	void __iomem *gregs =
++		map_physmem(AR71XX_MII_BASE, AR71XX_MII_SIZE, MAP_NOCACHE);
+ 
+ 	/* Force sgmii mode */
+ 	writel(BIT(6) | BIT(15) | BIT(8), gregs + QCA956X_GMAC_REG_MR_AN_CTRL);
+ 	udelay(10);
+-	writel(0x2 | BIT(5) | (0x2 << 6), gregs + QCA956X_GMAC_REG_SGMII_CONFIG);
++	writel(0x2 | BIT(5) | (0x2 << 6),
++	       gregs + QCA956X_GMAC_REG_SGMII_CONFIG);
+ 
+ 	/* SGMII reset sequence sugguest by qca systems team. */
+ 	writel(0, gregs + QCA956X_GMAC_REG_SGMII_RESET);
+@@ -317,16 +405,16 @@ static int qca956x_sgmii_setup(void)
+ 
+ static int qca956x_s17_reset(void)
+ {
+-	void __iomem *regs = map_physmem(AR71XX_GPIO_BASE, AR71XX_GPIO_SIZE,
+-					  MAP_NOCACHE);
+-	void __iomem *rregs = map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE,
+-					  MAP_NOCACHE);
++	void __iomem *regs =
++		map_physmem(AR71XX_GPIO_BASE, AR71XX_GPIO_SIZE, MAP_NOCACHE);
++	void __iomem *rregs =
++		map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE, MAP_NOCACHE);
+ 	const u32 mask = QCA956X_RESET_SGMII_ASSERT | QCA956X_RESET_SGMII |
+ 			 QCA956X_RESET_EXTERNAL | QCA956X_RESET_SGMII_ANALOG |
+ 			 QCA956X_RESET_SWITCH;
+ 	/* Bits(Reserved in datasheet) should be set to 1 */
+ 	const u32 mask_r = QCA956X_RESET_SGMII_ASSERT | QCA956X_RESET_SGMII |
+-			 QCA956X_RESET_EXTERNAL;
++			   QCA956X_RESET_EXTERNAL;
+ 
+ 	setbits_be32(rregs + QCA956X_RESET_REG_RESET_MODULE, mask);
+ 	mdelay(1);
+@@ -350,10 +438,10 @@ static int qca956x_s17_reset(void)
+ static int qca956x_init_mdio(void)
+ {
+ 	u32 reg;
+-	void __iomem *regs = map_physmem(AR71XX_GPIO_BASE, AR71XX_GPIO_SIZE,
+-						MAP_NOCACHE);
+-	void __iomem *rregs = map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE,
+-					  MAP_NOCACHE);
++	void __iomem *regs =
++		map_physmem(AR71XX_GPIO_BASE, AR71XX_GPIO_SIZE, MAP_NOCACHE);
++	void __iomem *rregs =
++		map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE, MAP_NOCACHE);
+ 	const u32 mask = QCA956X_RESET_GE0_MDIO | QCA956X_RESET_GE0_MAC |
+ 			 QCA956X_RESET_GE1_MDIO | QCA956X_RESET_GE1_MAC;
+ 
+@@ -396,10 +484,10 @@ static int qca956x_init_mdio(void)
+ 
+ static int eth_init_qca956x(void)
+ {
+-	void __iomem *pregs = map_physmem(AR71XX_PLL_BASE, AR71XX_PLL_SIZE,
+-					  MAP_NOCACHE);
+-	void __iomem *gregs = map_physmem(AR71XX_MII_BASE, AR71XX_MII_SIZE,
+-					  MAP_NOCACHE);
++	void __iomem *pregs =
++		map_physmem(AR71XX_PLL_BASE, AR71XX_PLL_SIZE, MAP_NOCACHE);
++	void __iomem *gregs =
++		map_physmem(AR71XX_MII_BASE, AR71XX_MII_SIZE, MAP_NOCACHE);
+ 
+ 	qca956x_sgmii_cal();
+ 	qca956x_s17_reset();
+@@ -477,11 +565,11 @@ static int usb_reset_ar934x(void __iomem *reset_regs)
+ 
+ static int usb_reset_qca953x(void __iomem *reset_regs)
+ {
+-	void __iomem *pregs = map_physmem(AR71XX_PLL_BASE, AR71XX_PLL_SIZE,
+-					  MAP_NOCACHE);
++	void __iomem *pregs =
++		map_physmem(AR71XX_PLL_BASE, AR71XX_PLL_SIZE, MAP_NOCACHE);
+ 
+-	clrsetbits_be32(pregs + QCA953X_PLL_SWITCH_CLOCK_CONTROL_REG,
+-			0xf00, 0x200);
++	clrsetbits_be32(pregs + QCA953X_PLL_SWITCH_CLOCK_CONTROL_REG, 0xf00,
++			0x200);
+ 	mdelay(10);
+ 
+ 	/* Ungate the USB block */
+@@ -506,12 +594,10 @@ static int usb_reset_qca953x(void __iomem *reset_regs)
+ 
+ int ath79_usb_reset(void)
+ {
+-	void __iomem *usbc_regs = map_physmem(AR71XX_USB_CTRL_BASE,
+-					      AR71XX_USB_CTRL_SIZE,
+-					      MAP_NOCACHE);
+-	void __iomem *reset_regs = map_physmem(AR71XX_RESET_BASE,
+-					       AR71XX_RESET_SIZE,
+-					       MAP_NOCACHE);
++	void __iomem *usbc_regs = map_physmem(
++		AR71XX_USB_CTRL_BASE, AR71XX_USB_CTRL_SIZE, MAP_NOCACHE);
++	void __iomem *reset_regs =
++		map_physmem(AR71XX_RESET_BASE, AR71XX_RESET_SIZE, MAP_NOCACHE);
+ 	/*
+ 	 * Turn on the Buff and Desc swap bits.
+ 	 * NOTE: This write into an undocumented register in mandatory to
+diff --git a/board/hak5/tetra/Kconfig b/board/hak5/tetra/Kconfig
+new file mode 100644
+index 00000000000..4ce04e9ec91
+--- /dev/null
++++ b/board/hak5/tetra/Kconfig
+@@ -0,0 +1,30 @@
++if BOARD_HAK5_TETRA
++
++config SYS_BOARD
++	default "tetra"
++
++config SYS_VENDOR
++	default "hak5"
++
++config SYS_CONFIG_NAME
++	default "hak5_tetra"
++
++config SYS_SOC
++	default "ar934x"
++
++config SYS_DCACHE_SIZE
++	default 32768
++
++config SYS_DCACHE_LINE_SIZE
++	default 32
++
++config SYS_ICACHE_SIZE
++	default 65536
++
++config SYS_ICACHE_LINE_SIZE
++	default 32
++
++config TEXT_BASE
++	default 0x9F000000
++
++endif
+diff --git a/board/hak5/tetra/Makefile b/board/hak5/tetra/Makefile
+new file mode 100644
+index 00000000000..c0195b1102f
+--- /dev/null
++++ b/board/hak5/tetra/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0+
++
++obj-y += tetra.o
+diff --git a/board/hak5/tetra/tetra.c b/board/hak5/tetra/tetra.c
+new file mode 100644
+index 00000000000..f50871279db
+--- /dev/null
++++ b/board/hak5/tetra/tetra.c
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Copyright (C) 2025 Hak5 WiFi Pineapple TETRA Board Support
++ * Based on TP-Link WDR4300 by Marek Vasut <marex@denx.de>
++ */
++
++#include <config.h>
++#include <init.h>
++#include <env.h>
++#include <asm/io.h>
++#include <asm/addrspace.h>
++#include <asm/types.h>
++#include <linux/bitops.h>
++#include <linux/delay.h>
++#include <mach/ath79.h>
++#include <mach/ar71xx_regs.h>
++#include <mach/ddr.h>
++#include <debug_uart.h>
++
++DECLARE_GLOBAL_DATA_PTR;
++
++#ifdef CONFIG_USB_HOST
++static void tetra_usb_start(void)
++{
++	void __iomem *gpio_regs =
++		map_physmem(AR71XX_GPIO_BASE, AR71XX_GPIO_SIZE, MAP_NOCACHE);
++	if (!gpio_regs)
++		return;
++
++	/* Power up USB on GPIO 13 (TETRA pinout from stock firmware) */
++	clrbits_be32(gpio_regs + AR71XX_GPIO_REG_OE, BIT(13));
++	writel(BIT(13), gpio_regs + AR71XX_GPIO_REG_SET);
++	mdelay(1);
++
++	ath79_usb_reset();
++}
++#else
++static inline void tetra_usb_start(void)
++{
++}
++#endif
++
++void tetra_pinmux_config(void)
++{
++	void __iomem *regs;
++
++	regs = map_physmem(AR71XX_GPIO_BASE, AR71XX_GPIO_SIZE, MAP_NOCACHE);
++
++	/* Assure JTAG is not disconnected. */
++	writel(0x40, regs + AR934X_GPIO_REG_FUNC);
++
++	/* Configure default GPIO input/output regs (TETRA specific) */
++	writel(0x3031b, regs + AR71XX_GPIO_REG_OE);
++	writel(0x0f804, regs + AR71XX_GPIO_REG_OUT);
++
++	/* Configure pin multiplexing (based on WDR4300 reference) */
++	writel(0x00000000, regs + AR934X_GPIO_REG_OUT_FUNC0);
++	writel(0x0b0a0980, regs + AR934X_GPIO_REG_OUT_FUNC1);
++	writel(0x00180000, regs + AR934X_GPIO_REG_OUT_FUNC2);
++	writel(0x00000000, regs + AR934X_GPIO_REG_OUT_FUNC3);
++	writel(0x0000004d, regs + AR934X_GPIO_REG_OUT_FUNC4);
++	writel(0x00000000, regs + AR934X_GPIO_REG_OUT_FUNC5);
++}
++
++#ifdef CONFIG_DEBUG_UART_BOARD_INIT
++void board_debug_uart_init(void)
++{
++	tetra_pinmux_config();
++}
++#endif
++
++/*
++ * Reset button is on GPIO17 (active-low: idle=1, pressed=0).
++ * Configured as input by the OE mask in tetra_pinmux_config() (bit 17 set).
++ */
++#define TETRA_GPIO_BTN_RESET	17
++
++#ifdef CONFIG_BOARD_LATE_INIT
++int board_late_init(void)
++{
++	void __iomem *gpio_regs =
++		map_physmem(AR71XX_GPIO_BASE, AR71XX_GPIO_SIZE, MAP_NOCACHE);
++
++	/*
++	 * Place the Linux boot parameters (legacy MIPS argv/envp) at the
++	 * conventional start-of-RAM+0x100. Without this gd->bd->bi_boot_params
++	 * is uninitialized, so bootm's argv array lands where the kernel image
++	 * is copied and gets clobbered -> fw_init_cmdline() walks garbage
++	 * pointers -> strlen() crash on NAND boot (netboot escaped it only
++	 * because it sets no bootargs).
++	 */
++	gd->bd->bi_boot_params = CFG_SYS_SDRAM_BASE + 0x100;
++
++	if (gpio_regs &&
++	    !(readl(gpio_regs + AR71XX_GPIO_REG_IN) & BIT(TETRA_GPIO_BTN_RESET))) {
++		printf("Reset button held: forcing netboot recovery\n");
++		env_set("recovery", "1");
++	} else {
++		env_set("recovery", "0");
++	}
++
++	return 0;
++}
++#endif
++
++#ifdef CONFIG_BOARD_EARLY_INIT_F
++int board_early_init_f(void)
++{
++#ifndef CONFIG_DEBUG_UART_BOARD_INIT
++	tetra_pinmux_config();
++#endif
++
++#if !CONFIG_IS_ENABLED(SKIP_LOWLEVEL_INIT)
++	/* AR9344 PLL/DDR init: CPU 560MHz, DDR 480MHz, AHB 240MHz */
++	ar934x_pll_init(560, 480, 240);
++	ar934x_ddr_init(560, 480, 240);
++#endif
++
++	tetra_usb_start();
++	ath79_eth_reset();
++
++	return 0;
++}
++#endif
++
++/* board_nand_init() is defined in drivers/mtd/nand/raw/ar934x_nand.c */
+diff --git a/configs/hak5_tetra_defconfig b/configs/hak5_tetra_defconfig
+new file mode 100644
+index 00000000000..37966d9613a
+--- /dev/null
++++ b/configs/hak5_tetra_defconfig
+@@ -0,0 +1,80 @@
++CONFIG_MIPS=y
++CONFIG_TEXT_BASE=0x9F000000
++CONFIG_SYS_MALLOC_LEN=0x1000000
++CONFIG_HAS_CUSTOM_SYS_INIT_SP_ADDR=y
++CONFIG_CUSTOM_SYS_INIT_SP_ADDR=0xbd007fff
++CONFIG_SYS_BOOTM_LEN=0x4000000
++CONFIG_ENV_SIZE=0x10000
++CONFIG_DEFAULT_DEVICE_TREE="hak5_tetra"
++CONFIG_SYS_LOAD_ADDR=0x81000000
++CONFIG_ARCH_ATH79=y
++CONFIG_BOARD_HAK5_TETRA=y
++CONFIG_SYS_MIPS_TIMER_FREQ=280000000
++CONFIG_SYS_MEMTEST_START=0x80100000
++CONFIG_SYS_MEMTEST_END=0x83f00000
++CONFIG_BOOTDELAY=3
++CONFIG_USE_BOOTARGS=y
++CONFIG_BOOTARGS="console=ttyS0,115200"
++CONFIG_USE_BOOTCOMMAND=y
++CONFIG_BOOTCOMMAND="if test \"$recovery\" = 1; then run netboot; else run nandboot || run netboot; fi"
++CONFIG_SYS_PROMPT="TETRA # "
++CONFIG_DISPLAY_CPUINFO=y
++CONFIG_BOARD_EARLY_INIT_F=y
++CONFIG_BOARD_LATE_INIT=y
++CONFIG_SYS_MALLOC_BOOTPARAMS=y
++CONFIG_HUSH_PARSER=y
++CONFIG_SYS_MAXARGS=32
++# CONFIG_CMD_ELF is not set
++# CONFIG_CMD_XIMG is not set
++CONFIG_CMD_MEMTEST=y
++CONFIG_CMD_SPI=y
++CONFIG_CMD_USB=y
++CONFIG_CMD_DHCP=y
++CONFIG_CMD_MII=y
++# CONFIG_CMD_MDIO is not set
++CONFIG_CMD_PING=y
++CONFIG_CMD_TFTPBOOT=y
++CONFIG_CMD_NAND=y
++CONFIG_CMD_UBI=y
++CONFIG_CMD_UBIFS=y
++# CONFIG_ISO_PARTITION is not set
++CONFIG_MTDIDS_DEFAULT="nor0=spi-flash.0,nand0=ar934x-nand"
++CONFIG_MTDPARTS_DEFAULT="mtdparts=spi-flash.0:640k(u-boot),64k(u-boot-env),-(caldata);ar934x-nand:-(ubi)"
++CONFIG_ENV_RELOC_GD_ENV_ADDR=y
++CONFIG_ENV_IS_IN_SPI_FLASH=y
++CONFIG_ENV_OFFSET=0xA0000
++CONFIG_ENV_SECT_SIZE=0x10000
++CONFIG_VERSION_VARIABLE=y
++CONFIG_NET_RANDOM_ETHADDR=y
++CONFIG_CLK=y
++CONFIG_MTD=y
++CONFIG_MTD_RAW_NAND=y
++CONFIG_NAND_AR934X=y
++CONFIG_SYS_NAND_ONFI_DETECTION=y
++CONFIG_MTD_UBI=y
++CONFIG_DM_SPI_FLASH=y
++CONFIG_SPI_FLASH_ATMEL=y
++CONFIG_SPI_FLASH_EON=y
++CONFIG_SPI_FLASH_GIGADEVICE=y
++CONFIG_SPI_FLASH_MACRONIX=y
++CONFIG_SPI_FLASH_SPANSION=y
++CONFIG_SPI_FLASH_STMICRO=y
++CONFIG_SPI_FLASH_SST=y
++CONFIG_SPI_FLASH_WINBOND=y
++CONFIG_SPI_FLASH_DATAFLASH=y
++CONFIG_SPI_FLASH_MTD=y
++CONFIG_PHY_GIGE=y
++CONFIG_AG7XXX=y
++CONFIG_PINCTRL=y
++CONFIG_DM_SERIAL=y
++CONFIG_SYS_NS16550=y
++CONFIG_SPI=y
++CONFIG_DM_SPI=y
++CONFIG_ATH79_SPI=y
++CONFIG_USB=y
++CONFIG_USB_EHCI_HCD=y
++CONFIG_USB_EHCI_GENERIC=y
++CONFIG_USB_STORAGE=y
++CONFIG_LZMA=y
++CONFIG_GZIP=y
++CONFIG_CMD_MTDPARTS=y
+diff --git a/drivers/mtd/nand/raw/Kconfig b/drivers/mtd/nand/raw/Kconfig
+index 6084b614358..6f7d7982569 100644
+--- a/drivers/mtd/nand/raw/Kconfig
++++ b/drivers/mtd/nand/raw/Kconfig
+@@ -43,9 +43,25 @@ config SYS_NAND_USE_FLASH_BBT
+ 	help
+ 	  Enable the BBT (Bad Block Table) usage.
+ 
++config NAND_AR934X
++	bool "Support Atheros AR934x built-in NAND Flash Controller"
++	depends on SOC_AR934X || MACH_HAK5_PINEAPPLE_TETRA
++	help
++	  Enable support for the NAND Flash Controller (NFC) built into the
++	  Atheros AR934x SoCs (e.g. AR9344 used in the WiFi Pineapple TETRA).
++
++	  The controller is at physical address 0x1b000200.  DMA uses byte
++	  swapping (qca,nand-swap-dma) for big-endian data coherency.
++
++	  This driver uses polling (no IRQ), a static DMA buffer in KSEG1
++	  (uncached), and NAND_ECC_NONE since the hardware ECC only supports
++	  2048-byte pages while the TETRA's Micron MT29F16G08 has 4096-byte
++	  pages.  NAND_SKIP_BBTSCAN is set because the original Pineapple
++	  firmware corrupted OOB bad-block markers.
++
+ config SYS_NAND_NO_SUBPAGE_WRITE
+ 	bool "Disable subpage write support"
+-	depends on NAND_ARASAN || NAND_DAVINCI || NAND_KIRKWOOD
++	depends on NAND_ARASAN || NAND_AR934X || NAND_DAVINCI || NAND_KIRKWOOD
+ 
+ config DM_NAND_ATMEL
+ 	bool "Support Atmel NAND controller with DM support"
+diff --git a/drivers/mtd/nand/raw/Makefile b/drivers/mtd/nand/raw/Makefile
+index 76546a6287b..d7f5a097022 100644
+--- a/drivers/mtd/nand/raw/Makefile
++++ b/drivers/mtd/nand/raw/Makefile
+@@ -48,6 +48,7 @@ ifdef NORMAL_DRIVERS
+ 
+ obj-$(CONFIG_NAND_ECC_BCH) += nand_bch.o
+ 
++obj-$(CONFIG_NAND_AR934X) += ar934x_nand.o
+ obj-$(CONFIG_NAND_ATMEL) += atmel_nand.o
+ obj-$(CONFIG_DM_NAND_ATMEL) += atmel/
+ obj-$(CONFIG_NAND_ARASAN) += arasan_nfc.o
+diff --git a/drivers/mtd/nand/raw/ar934x_nand.c b/drivers/mtd/nand/raw/ar934x_nand.c
+new file mode 100644
+index 00000000000..6269d33e977
+--- /dev/null
++++ b/drivers/mtd/nand/raw/ar934x_nand.c
+@@ -0,0 +1,1118 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Driver for the built-in NAND controller of the Atheros AR934x SoCs
++ *
++ * Ported from Linux kernel driver (drivers/mtd/nand/raw/ar934x_nand.c)
++ * Original author: Gabor Juhos <juhosg@openwrt.org>
++ *
++ * U-Boot port for WiFi Pineapple TETRA (AR9344 SoC).
++ * No device tree, no IRQ, no DMA coherency API — bare metal polling.
++ *
++ * Target NAND: Micron MT29F16G08ABABAWP
++ *   - 4096-byte pages, 224-byte OOB, 512KB erase blocks, 2GB total
++ *   - 5 address cycles (2 column + 3 row for >128MB device)
++ *
++ * ECC: HW BCH-4/512 done in read_page. The AR934x BCH engine works per
++ * 512-byte sector, so a 4096-byte page is just 8 sectors (the old "2048
++ * only" note was wrong). ECC bytes sit at writesize+20, matching the Linux
++ * ar934x_nand driver that writes the NAND, so U-Boot reads back correctly.
++ *
++ * BBT: NAND_SKIP_BBTSCAN — original firmware wrote ECC data at OOB byte 0,
++ * corrupting bad block markers on all blocks.
++ */
++
++#include <config.h>
++#include <cpu_func.h>
++#include <log.h>
++#include <nand.h>
++#include <linux/mtd/rawnand.h>
++#include <asm/cache.h>
++#include <asm/io.h>
++#include <asm/addrspace.h>
++#include <linux/delay.h>
++#include <linux/types.h>
++#include <linux/bitops.h>
++#include <linux/printk.h>
++#include <stdbool.h>
++#include <mach/ar71xx_regs.h>
++
++/* forward declaration — defined in drivers/mtd/nand/raw/nand.c */
++int nand_register(int devnum, struct mtd_info *mtd);
++
++/* -----------------------------------------------------------------------
++ * Register offsets from NFC base
++ * ----------------------------------------------------------------------- */
++#define AR934X_NFC_REG_CMD		0x00
++#define AR934X_NFC_REG_CTRL		0x04
++#define AR934X_NFC_REG_STATUS		0x08
++#define AR934X_NFC_REG_INT_MASK		0x0c
++#define AR934X_NFC_REG_INT_STATUS	0x10
++#define AR934X_NFC_REG_ECC_CTRL		0x14
++#define AR934X_NFC_REG_ECC_OFFSET	0x18
++#define AR934X_NFC_REG_ADDR0_0		0x1c
++#define AR934X_NFC_REG_ADDR0_1		0x24
++#define AR934X_NFC_REG_ADDR1_0		0x20
++#define AR934X_NFC_REG_ADDR1_1		0x28
++#define AR934X_NFC_REG_SPARE_SIZE	0x30
++#define AR934X_NFC_REG_PROTECT		0x38
++#define AR934X_NFC_REG_LOOKUP_EN	0x40
++#define AR934X_NFC_REG_DMA_ADDR		0x64
++#define AR934X_NFC_REG_DMA_COUNT	0x68
++#define AR934X_NFC_REG_DMA_CTRL		0x6c
++#define AR934X_NFC_REG_MEM_CTRL		0x80
++#define AR934X_NFC_REG_DATA_SIZE	0x84
++#define AR934X_NFC_REG_READ_STATUS	0x88
++#define AR934X_NFC_REG_TIME_SEQ		0x8c
++#define AR934X_NFC_REG_TIMINGS_ASYN	0x90
++#define AR934X_NFC_REG_TIMINGS_SYN	0x94
++#define AR934X_NFC_REG_FIFO_DATA	0x98
++#define AR934X_NFC_REG_TIME_MODE	0x9c
++#define AR934X_NFC_REG_DMA_ADDR_OFFS	0xa0
++#define AR934X_NFC_REG_FIFO_INIT	0xb0
++#define AR934X_NFC_REG_GEN_SEQ_CTRL	0xb4
++
++/* -----------------------------------------------------------------------
++ * CMD register fields
++ * ----------------------------------------------------------------------- */
++/* CMD_SEQ — selects the built-in command sequencer program */
++#define AR934X_NFC_CMD_CMD_SEQ_S	0
++#define AR934X_NFC_CMD_CMD_SEQ_M	0x3f
++#define AR934X_NFC_CMD_SEQ_1C		0x00	/* 1 command, no addr, no data */
++#define AR934X_NFC_CMD_SEQ_ERASE	0x0e	/* erase: CMD0 + 3/2 addr + CMD1 */
++#define AR934X_NFC_CMD_SEQ_12		0x0c	/* write: CMD0 + addr + data + CMD1 */
++#define AR934X_NFC_CMD_SEQ_1C1AXR	0x21	/* readid/param: CMD0 + 1addr + data */
++#define AR934X_NFC_CMD_SEQ_S		0x24	/* status: CMD0, read status reg */
++#define AR934X_NFC_CMD_SEQ_1C3AXR	0x27	/* small page read (3 addr) */
++#define AR934X_NFC_CMD_SEQ_1C5A1CXR	0x2a	/* large page read: CMD0 + 5addr + CMD1 + data */
++#define AR934X_NFC_CMD_SEQ_18		0x32	/* generic sequence (GEN_SEQ_CTRL) */
++
++#define AR934X_NFC_CMD_INPUT_SEL_SIU	0	   /* use FIFO (SIU) for data */
++#define AR934X_NFC_CMD_INPUT_SEL_DMA	BIT(6)	   /* use DMA for data */
++#define AR934X_NFC_CMD_ADDR_SEL_0	0	   /* use ADDR0_x registers */
++#define AR934X_NFC_CMD_ADDR_SEL_1	BIT(7)	   /* use ADDR1_x registers */
++#define AR934X_NFC_CMD_CMD0_S		8
++#define AR934X_NFC_CMD_CMD0_M		0xff
++#define AR934X_NFC_CMD_CMD1_S		16
++#define AR934X_NFC_CMD_CMD1_M		0xff
++#define AR934X_NFC_CMD_CMD2_S		24
++#define AR934X_NFC_CMD_CMD2_M		0xff
++
++/* -----------------------------------------------------------------------
++ * CTRL register fields
++ * ----------------------------------------------------------------------- */
++#define AR934X_NFC_CTRL_ADDR_CYCLE0_M	0x7
++#define AR934X_NFC_CTRL_ADDR_CYCLE0_S	0
++#define AR934X_NFC_CTRL_SPARE_EN	BIT(3)
++#define AR934X_NFC_CTRL_INT_EN		BIT(4)
++#define AR934X_NFC_CTRL_ECC_EN		BIT(5)
++#define AR934X_NFC_CTRL_BLOCK_SIZE_S	6
++#define AR934X_NFC_CTRL_BLOCK_SIZE_M	0x3
++#define AR934X_NFC_CTRL_BLOCK_SIZE_32	0
++#define AR934X_NFC_CTRL_BLOCK_SIZE_64	1
++#define AR934X_NFC_CTRL_BLOCK_SIZE_128	2
++#define AR934X_NFC_CTRL_BLOCK_SIZE_256	3
++#define AR934X_NFC_CTRL_PAGE_SIZE_S	8
++#define AR934X_NFC_CTRL_PAGE_SIZE_M	0x7
++#define AR934X_NFC_CTRL_PAGE_SIZE_256	0
++#define AR934X_NFC_CTRL_PAGE_SIZE_512	1
++#define AR934X_NFC_CTRL_PAGE_SIZE_1024	2
++#define AR934X_NFC_CTRL_PAGE_SIZE_2048	3
++#define AR934X_NFC_CTRL_PAGE_SIZE_4096	4
++#define AR934X_NFC_CTRL_PAGE_SIZE_8192	5
++#define AR934X_NFC_CTRL_PAGE_SIZE_16384	6
++#define AR934X_NFC_CTRL_CUSTOM_SIZE_EN	BIT(11)
++#define AR934X_NFC_CTRL_IO_WIDTH_8BITS	0
++#define AR934X_NFC_CTRL_IO_WIDTH_16BITS	BIT(12)
++#define AR934X_NFC_CTRL_LOOKUP_EN	BIT(13)
++#define AR934X_NFC_CTRL_PROT_EN		BIT(14)
++#define AR934X_NFC_CTRL_WORK_MODE_ASYNC	0
++#define AR934X_NFC_CTRL_WORK_MODE_SYNC	BIT(15)
++#define AR934X_NFC_CTRL_ADDR0_AUTO_INC	BIT(16)
++#define AR934X_NFC_CTRL_ADDR1_AUTO_INC	BIT(17)
++#define AR934X_NFC_CTRL_ADDR_CYCLE1_M	0x7
++#define AR934X_NFC_CTRL_ADDR_CYCLE1_S	18
++#define AR934X_NFC_CTRL_SMALL_PAGE	BIT(21)
++
++/* -----------------------------------------------------------------------
++ * ECC_CTRL register fields (HW BCH engine, per-512-byte sector)
++ * ----------------------------------------------------------------------- */
++#define AR934X_NFC_ECC_CTRL_ERR_THRES_S		8
++#define AR934X_NFC_ECC_CTRL_ECC_CAP_S		5
++#define AR934X_NFC_ECC_CTRL_ECC_CAP_4		1	/* BCH-4 */
++#define AR934X_NFC_ECC_CTRL_ERR_OVER		BIT(2)
++#define AR934X_NFC_ECC_CTRL_ERR_UNCORRECT	BIT(1)
++#define AR934X_NFC_ECC_CTRL_ERR_CORRECT		BIT(0)
++
++/* -----------------------------------------------------------------------
++ * DMA_CTRL register fields
++ * ----------------------------------------------------------------------- */
++#define AR934X_NFC_DMA_CTRL_DMA_START		BIT(7)
++#define AR934X_NFC_DMA_CTRL_DMA_DIR_WRITE	0
++#define AR934X_NFC_DMA_CTRL_DMA_DIR_READ	BIT(6)
++#define AR934X_NFC_DMA_CTRL_DMA_MODE_SG		BIT(5)
++#define AR934X_NFC_DMA_CTRL_DMA_BURST_S		2
++#define AR934X_NFC_DMA_CTRL_DMA_BURST_3		3
++#define AR934X_NFC_DMA_CTRL_ERR_FLAG		BIT(1)
++#define AR934X_NFC_DMA_CTRL_DMA_READY		BIT(0)
++
++/* -----------------------------------------------------------------------
++ * INT_STATUS bits
++ * ----------------------------------------------------------------------- */
++#define AR934X_NFC_INT_DEV_RDY(_x)	BIT(4 + (_x))
++#define AR934X_NFC_INT_CMD_END		BIT(1)
++
++/* -----------------------------------------------------------------------
++ * Default timings
++ * ----------------------------------------------------------------------- */
++#define AR934X_NFC_TIME_SEQ_DEFAULT	0x7fff
++#define AR934X_NFC_TIMINGS_ASYN_DEFAULT	0x22
++#define AR934X_NFC_TIMINGS_SYN_DEFAULT	0xf
++
++/* -----------------------------------------------------------------------
++ * Hardware addresses
++ *
++ * The NFC registers are at physical 0x1b000200, KSEG1 0xbb000200.
++ * The DMA buffer descriptor area is at physical 0x1b000400, but we use a
++ * statically-allocated uncached buffer instead (simpler in U-Boot).
++ * ----------------------------------------------------------------------- */
++/* AR934X_NFC_BASE provided by mach/ar71xx_regs.h */
++
++/* -----------------------------------------------------------------------
++ * Timeouts (loop iterations — no jiffies in U-Boot)
++ * At ~400MHz MIPS with a simple memory-read loop, 1M iterations ≈ a few ms.
++ * Use generous limits; NAND ops are well under 25ms.
++ * ----------------------------------------------------------------------- */
++#define AR934X_NFC_DEV_READY_RETRIES	500000
++#define AR934X_NFC_DMA_READY_RETRIES	500000
++#define AR934X_NFC_PARAM_BUF_SIZE	(3 * 256)
++#define AR934X_NFC_GENSEQ_SMALL_PAGE_READ	0x30043
++
++/* -----------------------------------------------------------------------
++ * DMA buffer
++ *
++ * Must be in KSEG1 (uncached) so the DMA engine sees coherent data.
++ * 4096 (page) + 224 (OOB) = 4320 bytes.  Round up to 4352 for alignment.
++ * We also need a small scratch buffer for READID / STATUS.
++ * ----------------------------------------------------------------------- */
++#define AR934X_NFC_BUF_SIZE	4352	/* ≥ max_page + max_oob */
++#define AR934X_NFC_ID_BUF_SIZE	2048	/* big enough for READID DMA */
++
++/*
++ * Place the DMA buffer in BSS and access it through its KSEG1 uncached alias.
++ * The NFC DMA register gets the physical address; the CPU must not touch the
++ * cached KSEG0 alias or READID/page data can stay invisible across the cache.
++ */
++/* KSEG1ADDR provided by asm/addrspace.h */
++
++static u8 ar934x_dma_buf[AR934X_NFC_BUF_SIZE]
++	__attribute__((aligned(ARCH_DMA_MINALIGN)));
++
++/* -----------------------------------------------------------------------
++ * Driver state — single static instance (U-Boot has no heap at this point)
++ * ----------------------------------------------------------------------- */
++struct ar934x_nfc {
++	void __iomem	*base;
++	bool		 swap_dma;	/* true for big-endian DMA (AR934x) */
++	bool		 read_id;	/* apply ^3 swap in read_byte/read_buf */
++
++	u32		 ctrl_reg;	/* current value of CTRL register */
++
++	/* HW BCH-4 ECC (must match what Linux ar934x_nand wrote) */
++	u32		 ecc_ctrl_reg;	/* ECC_CAP_4 | ERR_THRES(4) */
++	u32		 ecc_offset_reg;/* writesize + 20 (BBM 4 + JFFS2 16) */
++
++	u8		*buf;		/* virtual (cached) pointer to dma_buf */
++	u32		 buf_dma;	/* physical address for DMA register */
++	int		 buf_index;	/* current read/write cursor */
++
++	/* geometry — filled in after nand_scan_ident */
++	unsigned int	 addr_count0;
++	unsigned int	 addr_count1;
++	bool		 small_page;
++
++	/* saved state for two-step commands */
++	int		 erase1_page_addr;
++	int		 seqin_page_addr;
++	int		 seqin_column;
++	int		 seqin_read_cmd;
++	int		 rndout_page_addr;
++	int		 rndout_read_cmd;
++};
++
++static struct ar934x_nfc ar934x_nfc_state;
++
++/*
++ * The Micron 4 KiB page device reports 224 bytes of OOB.  U-Boot's legacy
++ * NAND core has built-in layouts only up to 128 bytes and BUGs during
++ * nand_scan_tail() if the driver does not provide one.
++ */
++static struct nand_ecclayout ar934x_nfc_oob_224 = {
++	.oobfree = {
++		{
++			.offset = 2,
++			.length = 222,
++		},
++	},
++};
++
++/* -----------------------------------------------------------------------
++ * Register accessors
++ * ----------------------------------------------------------------------- */
++static inline void nfc_wr(struct ar934x_nfc *nfc, unsigned reg, u32 val)
++{
++	__raw_writel(val, nfc->base + reg);
++}
++
++static inline u32 nfc_rr(struct ar934x_nfc *nfc, unsigned reg)
++{
++	return __raw_readl(nfc->base + reg);
++}
++
++static inline void nfc_write_cmd(struct ar934x_nfc *nfc, u32 cmd_reg)
++{
++	/* ensure all prior writes are visible before triggering the command */
++	wmb();
++	nfc_wr(nfc, AR934X_NFC_REG_CMD, cmd_reg);
++	/* flush: read-back ensures the write reached the hardware */
++	nfc_rr(nfc, AR934X_NFC_REG_CMD);
++}
++
++/* -----------------------------------------------------------------------
++ * Polling helpers
++ * ----------------------------------------------------------------------- */
++static int nfc_wait_dev_ready(struct ar934x_nfc *nfc)
++{
++	int retries = AR934X_NFC_DEV_READY_RETRIES;
++
++	while (retries--) {
++		u32 status = nfc_rr(nfc, AR934X_NFC_REG_STATUS);
++
++		if ((status & 0xff) == 0xff)
++			return 0;
++	}
++	pr_err("ar934x-nand: timeout waiting for device ready (status=%08x)\n",
++	       nfc_rr(nfc, AR934X_NFC_REG_STATUS));
++	return -1;
++}
++
++static int nfc_wait_dma_ready(struct ar934x_nfc *nfc)
++{
++	int retries = AR934X_NFC_DMA_READY_RETRIES;
++
++	while (retries--) {
++		u32 ctrl = nfc_rr(nfc, AR934X_NFC_REG_DMA_CTRL);
++
++		if (ctrl & AR934X_NFC_DMA_CTRL_DMA_READY)
++			return 0;
++	}
++	pr_err("ar934x-nand: timeout waiting for DMA ready (dma_ctrl=%08x)\n",
++	       nfc_rr(nfc, AR934X_NFC_REG_DMA_CTRL));
++	return -1;
++}
++
++/* Wait for device ready, then DMA ready (post-command completion). */
++static int nfc_wait_done(struct ar934x_nfc *nfc)
++{
++	int ret;
++
++	ret = nfc_wait_dev_ready(nfc);
++	if (ret)
++		return ret;
++	return nfc_wait_dma_ready(nfc);
++}
++
++/* -----------------------------------------------------------------------
++ * Address encoding
++ *
++ * AR934x NFC uses two 32-bit address registers (ADDR0_0 / ADDR0_1) that
++ * pack the raw NAND address cycles:
++ *
++ *   Large page (non-small_page):
++ *     ADDR0_0[11:0]  = column[11:0]
++ *     ADDR0_0[31:16] = page_addr[15:0]
++ *     ADDR0_1[3:0]   = page_addr[19:16]   (only when addr_count0 == 5)
++ *
++ *   Erase (column == -1):
++ *     ADDR0_0[31:16] = page_addr[15:0]
++ *     ADDR0_1[3:0]   = page_addr[19:16]
++ *
++ *   READID / PARAM (page_addr == -1):
++ *     ADDR0_0[7:0]   = column (address byte, usually 0x00)
++ * ----------------------------------------------------------------------- */
++static void nfc_get_addr(struct ar934x_nfc *nfc, int column,
++			 int page_addr, u32 *addr0, u32 *addr1)
++{
++	u32 a0 = 0, a1 = 0;
++
++	if (column == -1) {
++		/* ERASE1: only row address */
++		a0 = (u32)(page_addr & 0xffff) << 16;
++		a1 = (u32)(page_addr >> 16) & 0xf;
++	} else if (page_addr == -1) {
++		/* READID / PARAM: single address byte */
++		a0 = (u32)(column & 0xff);
++	} else {
++		if (nfc->small_page) {
++			a0 = (u32)(column & 0xff);
++			a0 |= (u32)((page_addr & 0xff) << 8);
++			a0 |= (u32)(((page_addr >> 8) & 0xff) << 16);
++			a0 |= (u32)(((page_addr >> 16) & 0xff) << 24);
++		} else {
++			a0 = (u32)(column & 0x0fff);
++			a0 |= (u32)((page_addr & 0xffff) << 16);
++			if (nfc->addr_count0 > 4)
++				a1 = (u32)((page_addr >> 16) & 0xf);
++		}
++	}
++
++	*addr0 = a0;
++	*addr1 = a1;
++}
++
++/* -----------------------------------------------------------------------
++ * Core DMA read/write command
++ * ----------------------------------------------------------------------- */
++static int nfc_do_rw_command(struct ar934x_nfc *nfc, int column,
++			     int page_addr, int len, u32 cmd_reg,
++			     u32 ctrl_reg, bool write)
++{
++	u32 addr0, addr1;
++	u32 dma_ctrl;
++
++	if (len & 3) {
++		pr_warn("ar934x-nand: len %d not 4-byte aligned\n", len);
++		len = (len + 3) & ~3;
++	}
++
++	if (len > AR934X_NFC_BUF_SIZE) {
++		pr_err("ar934x-nand: len %d exceeds buffer size %d\n",
++		       len, AR934X_NFC_BUF_SIZE);
++		return -1;
++	}
++
++	nfc_get_addr(nfc, column, page_addr, &addr0, &addr1);
++
++	dma_ctrl = AR934X_NFC_DMA_CTRL_DMA_START |
++		   (AR934X_NFC_DMA_CTRL_DMA_BURST_3 <<
++		    AR934X_NFC_DMA_CTRL_DMA_BURST_S);
++
++	if (write)
++		dma_ctrl |= AR934X_NFC_DMA_CTRL_DMA_DIR_WRITE;
++	else
++		dma_ctrl |= AR934X_NFC_DMA_CTRL_DMA_DIR_READ;
++
++	cmd_reg  |= AR934X_NFC_CMD_INPUT_SEL_DMA | AR934X_NFC_CMD_ADDR_SEL_0;
++	ctrl_reg |= AR934X_NFC_CTRL_INT_EN;
++
++	nfc_wr(nfc, AR934X_NFC_REG_INT_STATUS, 0);
++	nfc_wr(nfc, AR934X_NFC_REG_ADDR0_0,   addr0);
++	nfc_wr(nfc, AR934X_NFC_REG_ADDR0_1,   addr1);
++	nfc_wr(nfc, AR934X_NFC_REG_DMA_ADDR,  nfc->buf_dma);
++	nfc_wr(nfc, AR934X_NFC_REG_DMA_COUNT, len);
++	nfc_wr(nfc, AR934X_NFC_REG_DATA_SIZE, len);
++	nfc_wr(nfc, AR934X_NFC_REG_CTRL,      ctrl_reg);
++	nfc_wr(nfc, AR934X_NFC_REG_DMA_CTRL,  dma_ctrl);
++	/* Program the HW BCH engine only when the caller enabled ECC_EN in
++	 * ctrl_reg (read_page); all other ops run raw with ECC off. */
++	if (ctrl_reg & AR934X_NFC_CTRL_ECC_EN) {
++		nfc_wr(nfc, AR934X_NFC_REG_ECC_CTRL,   nfc->ecc_ctrl_reg);
++		nfc_wr(nfc, AR934X_NFC_REG_ECC_OFFSET, nfc->ecc_offset_reg);
++	} else {
++		nfc_wr(nfc, AR934X_NFC_REG_ECC_CTRL,   0);
++		nfc_wr(nfc, AR934X_NFC_REG_ECC_OFFSET, 0);
++	}
++
++	nfc_write_cmd(nfc, cmd_reg);
++
++	return nfc_wait_done(nfc);
++}
++
++/* -----------------------------------------------------------------------
++ * Command implementations
++ * ----------------------------------------------------------------------- */
++
++/* Single-command, no data (RESET, STATUS polling trigger) */
++static void nfc_send_cmd(struct ar934x_nfc *nfc, unsigned command)
++{
++	u32 cmd_reg;
++
++	cmd_reg = AR934X_NFC_CMD_INPUT_SEL_SIU |
++		  AR934X_NFC_CMD_ADDR_SEL_0   |
++		  AR934X_NFC_CMD_SEQ_1C;
++	cmd_reg |= (command & AR934X_NFC_CMD_CMD0_M) << AR934X_NFC_CMD_CMD0_S;
++
++	nfc_wr(nfc, AR934X_NFC_REG_INT_STATUS, 0);
++	nfc_wr(nfc, AR934X_NFC_REG_CTRL, nfc->ctrl_reg);
++	nfc_write_cmd(nfc, cmd_reg);
++	nfc_wait_dev_ready(nfc);
++}
++
++/* READID — 1 command + 1 address cycle + DMA read */
++static int nfc_send_readid(struct ar934x_nfc *nfc, unsigned command, int column)
++{
++	u32 cmd_reg;
++	int ret;
++
++	cmd_reg  = AR934X_NFC_CMD_SEQ_1C1AXR;
++	cmd_reg |= (command & AR934X_NFC_CMD_CMD0_M) << AR934X_NFC_CMD_CMD0_S;
++
++	ret = nfc_do_rw_command(nfc, column, -1, AR934X_NFC_ID_BUF_SIZE,
++				cmd_reg, nfc->ctrl_reg, false);
++
++	printf("ar934x-nand: READID addr:%02x raw %02x %02x %02x %02x swap %02x %02x err=%d\n",
++	       column < 0 ? 0 : column,
++	       nfc->buf[0], nfc->buf[1], nfc->buf[2], nfc->buf[3],
++	       nfc->buf[3], nfc->buf[2], ret);
++
++	return ret;
++}
++
++/* PARAM — ONFI parameter page read, required by modern NAND detection. */
++static int nfc_send_param(struct ar934x_nfc *nfc)
++{
++	u32 cmd_reg;
++	u32 ctrl_reg;
++	int ret;
++
++	/*
++	 * Use the generic sequence used by the Linux driver.  The PARAM command
++	 * needs one address cycle even during early probe when ctrl_reg has none.
++	 */
++	ctrl_reg = nfc->ctrl_reg | (1u << AR934X_NFC_CTRL_ADDR_CYCLE0_S);
++
++	nfc_wr(nfc, AR934X_NFC_REG_GEN_SEQ_CTRL,
++	       AR934X_NFC_GENSEQ_SMALL_PAGE_READ);
++
++	cmd_reg  = AR934X_NFC_CMD_SEQ_18;
++	cmd_reg |= (NAND_CMD_PARAM & AR934X_NFC_CMD_CMD0_M) <<
++		   AR934X_NFC_CMD_CMD0_S;
++
++	ret = nfc_do_rw_command(nfc, 0, -1, AR934X_NFC_PARAM_BUF_SIZE,
++				cmd_reg, ctrl_reg, false);
++
++	printf("ar934x-nand: PARAM raw %02x %02x %02x %02x swap %02x %02x %02x %02x err=%d\n",
++	       nfc->buf[0], nfc->buf[1], nfc->buf[2], nfc->buf[3],
++	       nfc->buf[3], nfc->buf[2], nfc->buf[1], nfc->buf[0], ret);
++
++	return ret;
++}
++
++/* READ page — CMD0(0x00) + 5 addr + CMD1(0x30) + DMA read */
++static int nfc_send_read(struct ar934x_nfc *nfc, unsigned command,
++			 int column, int page_addr, int len)
++{
++	u32 cmd_reg;
++
++	cmd_reg = (command & AR934X_NFC_CMD_CMD0_M) << AR934X_NFC_CMD_CMD0_S;
++
++	if (nfc->small_page) {
++		cmd_reg |= AR934X_NFC_CMD_SEQ_18;
++	} else {
++		cmd_reg |= NAND_CMD_READSTART << AR934X_NFC_CMD_CMD1_S;
++		cmd_reg |= AR934X_NFC_CMD_SEQ_1C5A1CXR;
++	}
++
++	return nfc_do_rw_command(nfc, column, page_addr, len,
++				 cmd_reg, nfc->ctrl_reg, false);
++}
++
++/* WRITE page — CMD0(0x80) + 5 addr + data + CMD1(0x10) */
++static int nfc_send_write(struct ar934x_nfc *nfc, unsigned command,
++			  int column, int page_addr, int len)
++{
++	u32 cmd_reg;
++
++	cmd_reg  = NAND_CMD_SEQIN << AR934X_NFC_CMD_CMD0_S;
++	cmd_reg |= command << AR934X_NFC_CMD_CMD1_S;
++	cmd_reg |= AR934X_NFC_CMD_SEQ_12;
++
++	return nfc_do_rw_command(nfc, column, page_addr, len,
++				 cmd_reg, nfc->ctrl_reg, true);
++}
++
++/* ERASE — ERASE1(0x60) + row addr + ERASE2(0xD0) */
++static void nfc_send_erase(struct ar934x_nfc *nfc, unsigned command,
++			   int column, int page_addr)
++{
++	u32 addr0, addr1;
++	u32 ctrl_reg;
++	u32 cmd_reg;
++
++	nfc_get_addr(nfc, column, page_addr, &addr0, &addr1);
++
++	ctrl_reg = nfc->ctrl_reg;
++	if (nfc->small_page) {
++		ctrl_reg &= ~(AR934X_NFC_CTRL_ADDR_CYCLE0_M <<
++			      AR934X_NFC_CTRL_ADDR_CYCLE0_S);
++		ctrl_reg &= ~(AR934X_NFC_CTRL_ADDR_CYCLE1_M <<
++			      AR934X_NFC_CTRL_ADDR_CYCLE1_S);
++		ctrl_reg &= ~AR934X_NFC_CTRL_SMALL_PAGE;
++		ctrl_reg |= (nfc->addr_count0 + 1) <<
++			    AR934X_NFC_CTRL_ADDR_CYCLE0_S;
++	}
++
++	cmd_reg  = NAND_CMD_ERASE1 << AR934X_NFC_CMD_CMD0_S;
++	cmd_reg |= command          << AR934X_NFC_CMD_CMD1_S;
++	cmd_reg |= AR934X_NFC_CMD_SEQ_ERASE;
++
++	nfc_wr(nfc, AR934X_NFC_REG_INT_STATUS, 0);
++	nfc_wr(nfc, AR934X_NFC_REG_CTRL,       ctrl_reg);
++	nfc_wr(nfc, AR934X_NFC_REG_ADDR0_0,    addr0);
++	nfc_wr(nfc, AR934X_NFC_REG_ADDR0_1,    addr1);
++
++	nfc_write_cmd(nfc, cmd_reg);
++	nfc_wait_dev_ready(nfc);
++}
++
++/* STATUS — read device status byte into buf[0] */
++static void nfc_read_status(struct ar934x_nfc *nfc)
++{
++	u32 cmd_reg;
++	u32 status;
++
++	cmd_reg  = NAND_CMD_STATUS << AR934X_NFC_CMD_CMD0_S;
++	cmd_reg |= AR934X_NFC_CMD_SEQ_S;
++
++	nfc_wr(nfc, AR934X_NFC_REG_INT_STATUS, 0);
++	nfc_wr(nfc, AR934X_NFC_REG_CTRL, nfc->ctrl_reg);
++	nfc_write_cmd(nfc, cmd_reg);
++	nfc_wait_dev_ready(nfc);
++
++	status = nfc_rr(nfc, AR934X_NFC_REG_READ_STATUS);
++
++	if (nfc->swap_dma)
++		nfc->buf[0 ^ 3] = (u8)status;
++	else
++		nfc->buf[0] = (u8)status;
++}
++
++/* -----------------------------------------------------------------------
++ * nand_chip callbacks — U-Boot legacy API (take struct mtd_info *)
++ * ----------------------------------------------------------------------- */
++
++static struct ar934x_nfc *mtd_to_nfc(struct mtd_info *mtd)
++{
++	struct nand_chip *chip = mtd_to_nand(mtd);
++
++	return chip->priv;
++}
++
++static void ar934x_nfc_cmdfunc(struct mtd_info *mtd, unsigned int command,
++			       int column, int page_addr)
++{
++	struct ar934x_nfc *nfc = mtd_to_nfc(mtd);
++
++	nfc->read_id = false;
++	if (command != NAND_CMD_PAGEPROG)
++		nfc->buf_index = 0;
++
++	switch (command) {
++	case NAND_CMD_RESET:
++		nfc_send_cmd(nfc, command);
++		break;
++
++	case NAND_CMD_READID:
++		nfc->read_id = true;
++		nfc_send_readid(nfc, command, column);
++		break;
++
++	case NAND_CMD_PARAM:
++		nfc->read_id = true;
++		nfc_send_param(nfc);
++		break;
++
++	case NAND_CMD_READ0:
++	case NAND_CMD_READ1:
++		if (nfc->small_page) {
++			nfc_send_read(nfc, command, column, page_addr,
++				      mtd->writesize + mtd->oobsize);
++		} else {
++			nfc_send_read(nfc, command, 0, page_addr,
++				      mtd->writesize + mtd->oobsize);
++			nfc->buf_index = column;
++			nfc->rndout_page_addr = page_addr;
++			nfc->rndout_read_cmd  = command;
++		}
++		break;
++
++	case NAND_CMD_READOOB:
++		if (nfc->small_page) {
++			nfc_send_read(nfc, NAND_CMD_READOOB,
++				      column, page_addr, mtd->oobsize);
++		} else {
++			nfc_send_read(nfc, NAND_CMD_READ0,
++				      mtd->writesize, page_addr, mtd->oobsize);
++		}
++		break;
++
++	case NAND_CMD_RNDOUT:
++		/* emulate subpage read by re-reading the full page */
++		nfc_send_read(nfc, nfc->rndout_read_cmd, 0,
++			      nfc->rndout_page_addr,
++			      mtd->writesize + mtd->oobsize);
++		nfc->buf_index = column;
++		break;
++
++	case NAND_CMD_ERASE1:
++		nfc->erase1_page_addr = page_addr;
++		break;
++
++	case NAND_CMD_ERASE2:
++		nfc_send_erase(nfc, command, -1, nfc->erase1_page_addr);
++		break;
++
++	case NAND_CMD_STATUS:
++		nfc_read_status(nfc);
++		break;
++
++	case NAND_CMD_SEQIN:
++		if (nfc->small_page) {
++			if (column >= mtd->writesize) {
++				column -= mtd->writesize;
++				nfc->seqin_read_cmd = NAND_CMD_READOOB;
++			} else if (column < 256) {
++				nfc->seqin_read_cmd = NAND_CMD_READ0;
++			} else {
++				column -= 256;
++				nfc->seqin_read_cmd = NAND_CMD_READ1;
++			}
++		} else {
++			nfc->seqin_read_cmd = NAND_CMD_READ0;
++		}
++		nfc->seqin_column    = column;
++		nfc->seqin_page_addr = page_addr;
++		break;
++
++	case NAND_CMD_PAGEPROG:
++		if (nfc->small_page)
++			nfc_send_cmd(nfc, nfc->seqin_read_cmd);
++
++		nfc_send_write(nfc, command, nfc->seqin_column,
++			       nfc->seqin_page_addr, nfc->buf_index);
++		break;
++
++	default:
++		pr_debug("ar934x-nand: unsupported cmd 0x%02x col=%d page=%d\n",
++			 command, column, page_addr);
++		break;
++	}
++}
++
++static int ar934x_nfc_dev_ready(struct mtd_info *mtd)
++{
++	struct ar934x_nfc *nfc = mtd_to_nfc(mtd);
++	u32 status = nfc_rr(nfc, AR934X_NFC_REG_STATUS);
++
++	return (status & 0xff) == 0xff;
++}
++
++static uint8_t ar934x_nfc_read_byte(struct mtd_info *mtd)
++{
++	struct ar934x_nfc *nfc = mtd_to_nfc(mtd);
++	uint8_t data;
++
++	if (nfc->buf_index >= AR934X_NFC_BUF_SIZE) {
++		pr_warn("ar934x-nand: read_byte overrun\n");
++		return 0xff;
++	}
++
++	if (nfc->swap_dma || nfc->read_id)
++		data = nfc->buf[nfc->buf_index ^ 3];
++	else
++		data = nfc->buf[nfc->buf_index];
++
++	nfc->buf_index++;
++	return data;
++}
++
++static void ar934x_nfc_read_buf(struct mtd_info *mtd, uint8_t *buf, int len)
++{
++	struct ar934x_nfc *nfc = mtd_to_nfc(mtd);
++	int i, idx = nfc->buf_index;
++
++	if (idx + len > AR934X_NFC_BUF_SIZE) {
++		pr_warn("ar934x-nand: read_buf overrun\n");
++		len = AR934X_NFC_BUF_SIZE - idx;
++	}
++
++	if (nfc->swap_dma || nfc->read_id) {
++		for (i = 0; i < len; i++, idx++)
++			buf[i] = nfc->buf[idx ^ 3];
++	} else {
++		for (i = 0; i < len; i++, idx++)
++			buf[i] = nfc->buf[idx];
++	}
++
++	nfc->buf_index = idx;
++}
++
++static void ar934x_nfc_write_buf(struct mtd_info *mtd, const uint8_t *buf,
++				 int len)
++{
++	struct ar934x_nfc *nfc = mtd_to_nfc(mtd);
++	int i, idx = nfc->buf_index;
++
++	if (idx + len > AR934X_NFC_BUF_SIZE) {
++		pr_warn("ar934x-nand: write_buf overrun\n");
++		len = AR934X_NFC_BUF_SIZE - idx;
++	}
++
++	if (nfc->swap_dma) {
++		for (i = 0; i < len; i++, idx++)
++			nfc->buf[idx ^ 3] = buf[i];
++	} else {
++		for (i = 0; i < len; i++, idx++)
++			nfc->buf[idx] = buf[i];
++	}
++
++	nfc->buf_index = idx;
++}
++
++/*
++ * Page DMA data is delivered/consumed in CPU byte order by the controller,
++ * so it must NOT be ^3-swapped (the swap belongs only to the byte-wise
++ * READID/STATUS path in read_byte/read_buf/write_buf). This matches the
++ * Linux ar934x_nand driver, which uses plain memcpy for page data; the old
++ * swap here byte-reversed every word and corrupted Linux-written UBI.
++ */
++static void ar934x_nfc_copy_from_dma(struct ar934x_nfc *nfc, uint8_t *dst,
++				     const uint8_t *src, int len)
++{
++	memcpy(dst, src, len);
++}
++
++static void ar934x_nfc_copy_to_dma(struct ar934x_nfc *nfc, uint8_t *dst,
++				   const uint8_t *src, int len)
++{
++	memcpy(dst, src, len);
++}
++
++static bool ar934x_buf_all_ff(const uint8_t *buf, int len)
++{
++	int i;
++
++	for (i = 0; i < len; i++)
++		if (buf[i] != 0xff)
++			return false;
++	return true;
++}
++
++static int ar934x_nfc_read_page_raw(struct mtd_info *mtd,
++				    struct nand_chip *chip, uint8_t *buf,
++				    int oob_required, int page)
++{
++	struct ar934x_nfc *nfc = chip->priv;
++	int len = mtd->writesize;
++	int ret;
++
++	if (oob_required)
++		len += mtd->oobsize;
++
++	ret = nfc_send_read(nfc, NAND_CMD_READ0, 0, page, len);
++	if (ret)
++		return ret;
++
++	ar934x_nfc_copy_from_dma(nfc, buf, nfc->buf, mtd->writesize);
++
++	if (oob_required)
++		ar934x_nfc_copy_from_dma(nfc, chip->oob_poi,
++					 nfc->buf + mtd->writesize,
++					 mtd->oobsize);
++
++	return 0;
++}
++
++static int ar934x_nfc_read_page(struct mtd_info *mtd,
++				struct nand_chip *chip, uint8_t *buf,
++				int oob_required, int page)
++{
++	struct ar934x_nfc *nfc = chip->priv;
++	u32 ecc_ctrl;
++	int ret;
++
++	/*
++	 * HW BCH-4 read: enable the ECC engine (set ECC_EN, switch off
++	 * custom-size mode so the controller uses PAGE_SIZE_4096 geometry and
++	 * reads the 8x7 ECC bytes from ECC_OFFSET in the spare area). DMA only
++	 * the 4096 data bytes; the engine corrects in place. Must mirror the
++	 * Linux ar934x_nand read path so we read back what Linux wrote.
++	 */
++	nfc->ctrl_reg |= AR934X_NFC_CTRL_ECC_EN;
++	nfc->ctrl_reg &= ~AR934X_NFC_CTRL_CUSTOM_SIZE_EN;
++
++	ret = nfc_send_read(nfc, NAND_CMD_READ0, 0, page, mtd->writesize);
++
++	nfc->ctrl_reg &= ~AR934X_NFC_CTRL_ECC_EN;
++	nfc->ctrl_reg |= AR934X_NFC_CTRL_CUSTOM_SIZE_EN;
++
++	if (ret)
++		return ret;
++
++	ar934x_nfc_copy_from_dma(nfc, buf, nfc->buf, mtd->writesize);
++
++	ecc_ctrl = nfc_rr(nfc, AR934X_NFC_REG_ECC_CTRL);
++
++	if (ecc_ctrl & AR934X_NFC_ECC_CTRL_ERR_UNCORRECT) {
++		/*
++		 * The HW BCH engine reports an uncorrectable error on erased
++		 * pages (all-0xff data has no valid ECC). Read the raw spare
++		 * and, if both data and OOB are all-0xff, treat it as a clean
++		 * empty page instead of a failure — matches the Linux driver
++		 * and lets UBI scan erased PEBs during attach.
++		 */
++		ret = nfc_send_read(nfc, NAND_CMD_READ0, mtd->writesize, page,
++				    mtd->oobsize);
++		if (ret)
++			return ret;
++		ar934x_nfc_copy_from_dma(nfc, chip->oob_poi, nfc->buf,
++					 mtd->oobsize);
++
++		if (ar934x_buf_all_ff(buf, mtd->writesize) &&
++		    ar934x_buf_all_ff(chip->oob_poi, mtd->oobsize)) {
++			memset(buf, 0xff, mtd->writesize);
++		} else {
++			mtd->ecc_stats.failed++;
++			pr_err("ar934x-nand: uncorrectable ECC at page %d\n",
++			       page);
++		}
++		return 0;
++	}
++
++	if (ecc_ctrl & AR934X_NFC_ECC_CTRL_ERR_CORRECT)
++		mtd->ecc_stats.corrected++;
++
++	if (oob_required) {
++		ret = nfc_send_read(nfc, NAND_CMD_READ0, mtd->writesize, page,
++				    mtd->oobsize);
++		if (ret)
++			return ret;
++		ar934x_nfc_copy_from_dma(nfc, chip->oob_poi, nfc->buf,
++					 mtd->oobsize);
++	}
++
++	return 0;
++}
++
++static int ar934x_nfc_read_oob(struct mtd_info *mtd, struct nand_chip *chip,
++			       int page)
++{
++	struct ar934x_nfc *nfc = chip->priv;
++	int ret;
++
++	ret = nfc_send_read(nfc, NAND_CMD_READ0, mtd->writesize, page,
++			    mtd->oobsize);
++	if (ret)
++		return ret;
++
++	ar934x_nfc_copy_from_dma(nfc, chip->oob_poi, nfc->buf,
++				 mtd->oobsize);
++
++	return 0;
++}
++
++static int ar934x_nfc_write_page_raw(struct mtd_info *mtd,
++				     struct nand_chip *chip,
++				     const uint8_t *buf, int oob_required,
++				     int page)
++{
++	struct ar934x_nfc *nfc = chip->priv;
++	int len = mtd->writesize;
++
++	ar934x_nfc_copy_to_dma(nfc, nfc->buf, buf, mtd->writesize);
++
++	if (oob_required) {
++		ar934x_nfc_copy_to_dma(nfc, nfc->buf + mtd->writesize,
++				       chip->oob_poi, mtd->oobsize);
++		len += mtd->oobsize;
++	}
++
++	return nfc_send_write(nfc, NAND_CMD_PAGEPROG, 0, page, len);
++}
++
++static int ar934x_nfc_write_page(struct mtd_info *mtd,
++				 struct nand_chip *chip,
++				 const uint8_t *buf, int oob_required,
++				 int page)
++{
++	return ar934x_nfc_write_page_raw(mtd, chip, buf, oob_required, page);
++}
++
++static int ar934x_nfc_write_oob(struct mtd_info *mtd, struct nand_chip *chip,
++				int page)
++{
++	struct ar934x_nfc *nfc = chip->priv;
++
++	ar934x_nfc_copy_to_dma(nfc, nfc->buf, chip->oob_poi,
++			       mtd->oobsize);
++
++	return nfc_send_write(nfc, NAND_CMD_PAGEPROG, mtd->writesize, page,
++			      mtd->oobsize);
++}
++
++static int ar934x_nfc_block_bad(struct mtd_info *mtd, loff_t ofs)
++{
++	return 0;
++}
++
++/* dummy — AR934x NFC has no cmd_ctrl concept; we own the command dispatch */
++static void ar934x_nfc_cmd_ctrl(struct mtd_info *mtd, int dat,
++				unsigned int ctrl)
++{
++	/* nothing */
++}
++
++/* -----------------------------------------------------------------------
++ * Hardware initialisation
++ *
++ * Mirrors ar934x_nfc_hw_init() from the Linux driver.  No reset controller
++ * in U-Boot — the NFC should already be out of reset (bootloader stage).
++ * ----------------------------------------------------------------------- */
++static void ar934x_nfc_hw_init(struct ar934x_nfc *nfc)
++{
++	void __iomem *rst = (void __iomem *)KSEG1ADDR(AR71XX_RESET_BASE);
++	u32 reg;
++
++	/*
++	 * Assert then deassert the NFC reset via the AR934X reset controller.
++	 * Without this the NFC controller hangs on first command (bus lockup).
++	 * Same fix applied to ath9k WMAC in the Linux driver.
++	 */
++	reg = __raw_readl(rst + AR934X_RESET_REG_RESET_MODULE);
++	__raw_writel(reg | AR934X_RESET_NANDF, rst + AR934X_RESET_REG_RESET_MODULE);
++	udelay(250);
++	__raw_writel(reg & ~AR934X_RESET_NANDF, rst + AR934X_RESET_REG_RESET_MODULE);
++	udelay(250);
++
++	/* Set default timings */
++	nfc_wr(nfc, AR934X_NFC_REG_TIME_SEQ,    AR934X_NFC_TIME_SEQ_DEFAULT);
++	nfc_wr(nfc, AR934X_NFC_REG_TIMINGS_ASYN, AR934X_NFC_TIMINGS_ASYN_DEFAULT);
++	nfc_wr(nfc, AR934X_NFC_REG_TIMINGS_SYN,  AR934X_NFC_TIMINGS_SYN_DEFAULT);
++
++	/* Disable WP on all chips and select chip 0, matching the Linux driver. */
++	nfc_wr(nfc, AR934X_NFC_REG_MEM_CTRL, 0xff00);
++
++	/* DMA address offset = 0 (no scatter-gather) */
++	nfc_wr(nfc, AR934X_NFC_REG_DMA_ADDR_OFFS, 0);
++
++	/* Disable write protection */
++	nfc_wr(nfc, AR934X_NFC_REG_PROTECT, 0);
++
++	/* Disable address-lookup table */
++	nfc_wr(nfc, AR934X_NFC_REG_LOOKUP_EN, 0);
++
++	/* Disable interrupts — we poll */
++	nfc_wr(nfc, AR934X_NFC_REG_INT_MASK, 0);
++	nfc_wr(nfc, AR934X_NFC_REG_INT_STATUS, 0);
++
++	/* Initial CTRL: custom-size mode, no ECC, no address cycles yet */
++	nfc->ctrl_reg = AR934X_NFC_CTRL_CUSTOM_SIZE_EN;
++	nfc_wr(nfc, AR934X_NFC_REG_CTRL, nfc->ctrl_reg);
++}
++/* -----------------------------------------------------------------------
++ * board_nand_init - U-Boot entry point
++ *
++ * Called by nand_init() -> nand_init_chip() -> board_nand_init(nand).
++ * After we return 0, the caller invokes:
++ *   nand_scan(mtd, 1)     - ident + tail (fills writesize, oobsize, etc.)
++ *   nand_register(i, mtd) - registers with U-Boot MTD layer
++ *
++ * We must NOT call nand_scan() or nand_register() ourselves.
++ *
++ * nand_scan_ident() only issues READID which works with any ctrl_reg.
++ * nand_scan_tail() issues the first READ0 (BBT scan), which requires
++ * the correct page/block geometry in CTRL.  We pre-configure the known
++ * TETRA chip geometry here so the controller is ready before scan_tail.
++ * ----------------------------------------------------------------------- */
++int board_nand_init(struct nand_chip *nand)
++{
++	struct ar934x_nfc *nfc = &ar934x_nfc_state;
++
++	printf("ar934x-nand: board init\n");
++
++	/* NFC registers at KSEG1 (uncached MMIO) */
++	nfc->base     = (void __iomem *)KSEG1ADDR(AR934X_NFC_BASE);
++	nfc->swap_dma = true;
++	nfc->read_id  = false;
++
++	/*
++	 * DMA buffer: CPU uses the uncached KSEG1 alias, while the controller
++	 * receives the physical address.
++	 */
++	flush_dcache_range((ulong)ar934x_dma_buf,
++			   (ulong)ar934x_dma_buf + sizeof(ar934x_dma_buf));
++	nfc->buf      = (u8 *)KSEG1ADDR(ar934x_dma_buf);
++	nfc->buf_dma  = (u32)CPHYSADDR(ar934x_dma_buf);
++	nfc->buf_index = 0;
++
++	ar934x_nfc_hw_init(nfc);
++
++	nfc_send_cmd(nfc, NAND_CMD_RESET);
++	udelay(500);
++
++	/* nand_chip callbacks - legacy U-Boot API takes struct mtd_info * */
++	nand->priv       = nfc;
++	nand->chip_delay = 25;
++	nand->cmdfunc    = ar934x_nfc_cmdfunc;
++	nand->dev_ready  = ar934x_nfc_dev_ready;
++	nand->cmd_ctrl   = ar934x_nfc_cmd_ctrl;
++	nand->read_byte  = ar934x_nfc_read_byte;
++	nand->read_buf   = ar934x_nfc_read_buf;
++	nand->write_buf  = ar934x_nfc_write_buf;
++
++	/*
++	 * HW BCH-4 ECC done inside our read_page (NAND_ECC_NONE keeps the
++	 * legacy core from demanding calculate/correct callbacks; the engine
++	 * works per-512B sector so 4096B pages are fine, contrary to the old
++	 * "2048 only" assumption). ECC_CTRL = BCH-4 cap + err threshold 4;
++	 * ECC bytes live at writesize+20 (BBM 4 + JFFS2 16), matching Linux.
++	 */
++	nand->ecc.mode = NAND_ECC_NONE;
++	nand->ecc.layout = &ar934x_nfc_oob_224;
++	nand->ecc.options |= NAND_ECC_CUSTOM_PAGE_ACCESS;
++	nand->ecc.read_page = ar934x_nfc_read_page;
++	nand->ecc.read_page_raw = ar934x_nfc_read_page_raw;
++	nand->ecc.read_oob = ar934x_nfc_read_oob;
++	nand->ecc.write_page = ar934x_nfc_write_page;
++	nand->ecc.write_page_raw = ar934x_nfc_write_page_raw;
++	nand->ecc.write_oob = ar934x_nfc_write_oob;
++	nand->block_bad = ar934x_nfc_block_bad;
++
++	/*
++	 * Skip BBT scan: original firmware corrupted OOB bad-block markers.
++	 * All blocks appear good to U-Boot; UBI discovers real bad blocks
++	 * on first erase attempt.
++	 */
++	nand->options |= NAND_SKIP_BBTSCAN;
++
++	/*
++	 * Pre-configure CTRL for Micron MT29F16G08ABABAWP (2GB):
++	 *   4096-byte pages  -> PAGE_SIZE_4096
++	 *   128 pages/block  -> BLOCK_SIZE_128 (512KB erase blocks)
++	 *   2GB > 128MB      -> addr_count0=5 (2 col + 3 row cycles)
++	 *   224-byte OOB     -> SPARE_SIZE=224
++	 */
++	nfc->small_page  = false;
++	nfc->addr_count0 = 5;
++	nfc->addr_count1 = 3;
++
++	nfc->ctrl_reg =
++		AR934X_NFC_CTRL_CUSTOM_SIZE_EN |
++		(AR934X_NFC_CTRL_PAGE_SIZE_4096 << AR934X_NFC_CTRL_PAGE_SIZE_S) |
++		(AR934X_NFC_CTRL_BLOCK_SIZE_128 << AR934X_NFC_CTRL_BLOCK_SIZE_S) |
++		(5u << AR934X_NFC_CTRL_ADDR_CYCLE0_S) |
++		(3u << AR934X_NFC_CTRL_ADDR_CYCLE1_S);
++
++	nfc_wr(nfc, AR934X_NFC_REG_CTRL,       nfc->ctrl_reg);
++	nfc_wr(nfc, AR934X_NFC_REG_SPARE_SIZE, 224);
++
++	/*
++	 * HW BCH-4 ECC registers. Geometry is fixed for the TETRA's Micron
++	 * (4096B page), so compute directly: ECC bytes at writesize+20.
++	 */
++	nfc->ecc_ctrl_reg =
++		(AR934X_NFC_ECC_CTRL_ECC_CAP_4 << AR934X_NFC_ECC_CTRL_ECC_CAP_S) |
++		(4u << AR934X_NFC_ECC_CTRL_ERR_THRES_S);
++	nfc->ecc_offset_reg = 4096 + 20;
++
++	return 0;
++}
+diff --git a/drivers/mtd/nand/raw/nand_base.c b/drivers/mtd/nand/raw/nand_base.c
+index 7271b6989da..1305b0e5733 100644
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -5103,12 +5103,18 @@ int nand_scan_tail(struct mtd_info *mtd)
+ 
+ 	case NAND_ECC_NONE:
+ 		pr_warn("NAND_ECC_NONE selected by board driver. This is not recommended!\n");
+-		ecc->read_page = nand_read_page_raw;
+-		ecc->write_page = nand_write_page_raw;
+-		ecc->read_oob = nand_read_oob_std;
+-		ecc->read_page_raw = nand_read_page_raw;
+-		ecc->write_page_raw = nand_write_page_raw;
+-		ecc->write_oob = nand_write_oob_std;
++		if (!ecc->read_page)
++			ecc->read_page = nand_read_page_raw;
++		if (!ecc->write_page)
++			ecc->write_page = nand_write_page_raw;
++		if (!ecc->read_oob)
++			ecc->read_oob = nand_read_oob_std;
++		if (!ecc->read_page_raw)
++			ecc->read_page_raw = nand_read_page_raw;
++		if (!ecc->write_page_raw)
++			ecc->write_page_raw = nand_write_page_raw;
++		if (!ecc->write_oob)
++			ecc->write_oob = nand_write_oob_std;
+ 		ecc->size = mtd->writesize;
+ 		ecc->bytes = 0;
+ 		ecc->strength = 0;
+diff --git a/drivers/net/ag7xxx.c b/drivers/net/ag7xxx.c
+index 059a65d4661..bf375971da8 100644
+--- a/drivers/net/ag7xxx.c
++++ b/drivers/net/ag7xxx.c
+@@ -36,147 +36,187 @@ enum ag7xxx_model {
+ };
+ 
+ /* MAC Configuration 1 */
+-#define AG7XXX_ETH_CFG1				0x00
+-#define AG7XXX_ETH_CFG1_SOFT_RST		BIT(31)
+-#define AG7XXX_ETH_CFG1_RX_RST			BIT(19)
+-#define AG7XXX_ETH_CFG1_TX_RST			BIT(18)
+-#define AG7XXX_ETH_CFG1_LOOPBACK		BIT(8)
+-#define AG7XXX_ETH_CFG1_RX_EN			BIT(2)
+-#define AG7XXX_ETH_CFG1_TX_EN			BIT(0)
++#define AG7XXX_ETH_CFG1 0x00
++#define AG7XXX_ETH_CFG1_SOFT_RST BIT(31)
++#define AG7XXX_ETH_CFG1_RX_RST BIT(19)
++#define AG7XXX_ETH_CFG1_TX_RST BIT(18)
++#define AG7XXX_ETH_CFG1_LOOPBACK BIT(8)
++#define AG7XXX_ETH_CFG1_RX_EN BIT(2)
++#define AG7XXX_ETH_CFG1_TX_EN BIT(0)
+ 
+ /* MAC Configuration 2 */
+-#define AG7XXX_ETH_CFG2				0x04
+-#define AG7XXX_ETH_CFG2_IF_1000			BIT(9)
+-#define AG7XXX_ETH_CFG2_IF_10_100		BIT(8)
+-#define AG7XXX_ETH_CFG2_IF_SPEED_MASK		(3 << 8)
+-#define AG7XXX_ETH_CFG2_HUGE_FRAME_EN		BIT(5)
+-#define AG7XXX_ETH_CFG2_LEN_CHECK		BIT(4)
+-#define AG7XXX_ETH_CFG2_PAD_CRC_EN		BIT(2)
+-#define AG7XXX_ETH_CFG2_FDX			BIT(0)
++#define AG7XXX_ETH_CFG2 0x04
++#define AG7XXX_ETH_CFG2_IF_1000 BIT(9)
++#define AG7XXX_ETH_CFG2_IF_10_100 BIT(8)
++#define AG7XXX_ETH_CFG2_IF_SPEED_MASK (3 << 8)
++#define AG7XXX_ETH_CFG2_HUGE_FRAME_EN BIT(5)
++#define AG7XXX_ETH_CFG2_LEN_CHECK BIT(4)
++#define AG7XXX_ETH_CFG2_PAD_CRC_EN BIT(2)
++#define AG7XXX_ETH_CFG2_FDX BIT(0)
+ 
+ /* MII Configuration */
+-#define AG7XXX_ETH_MII_MGMT_CFG			0x20
+-#define AG7XXX_ETH_MII_MGMT_CFG_RESET		BIT(31)
++#define AG7XXX_ETH_MII_MGMT_CFG 0x20
++#define AG7XXX_ETH_MII_MGMT_CFG_RESET BIT(31)
+ 
+ /* MII Command */
+-#define AG7XXX_ETH_MII_MGMT_CMD			0x24
+-#define AG7XXX_ETH_MII_MGMT_CMD_READ		0x1
++#define AG7XXX_ETH_MII_MGMT_CMD 0x24
++#define AG7XXX_ETH_MII_MGMT_CMD_READ 0x1
+ 
+ /* MII Address */
+-#define AG7XXX_ETH_MII_MGMT_ADDRESS		0x28
+-#define AG7XXX_ETH_MII_MGMT_ADDRESS_SHIFT	8
++#define AG7XXX_ETH_MII_MGMT_ADDRESS 0x28
++#define AG7XXX_ETH_MII_MGMT_ADDRESS_SHIFT 8
+ 
+ /* MII Control */
+-#define AG7XXX_ETH_MII_MGMT_CTRL		0x2c
++#define AG7XXX_ETH_MII_MGMT_CTRL 0x2c
+ 
+ /* MII Status */
+-#define AG7XXX_ETH_MII_MGMT_STATUS		0x30
++#define AG7XXX_ETH_MII_MGMT_STATUS 0x30
+ 
+ /* MII Indicators */
+-#define AG7XXX_ETH_MII_MGMT_IND			0x34
+-#define AG7XXX_ETH_MII_MGMT_IND_INVALID		BIT(2)
+-#define AG7XXX_ETH_MII_MGMT_IND_BUSY		BIT(0)
++#define AG7XXX_ETH_MII_MGMT_IND 0x34
++#define AG7XXX_ETH_MII_MGMT_IND_INVALID BIT(2)
++#define AG7XXX_ETH_MII_MGMT_IND_BUSY BIT(0)
+ 
+ /* STA Address 1 & 2 */
+-#define AG7XXX_ETH_ADDR1			0x40
+-#define AG7XXX_ETH_ADDR2			0x44
++#define AG7XXX_ETH_ADDR1 0x40
++#define AG7XXX_ETH_ADDR2 0x44
+ 
+ /* ETH Configuration 0 - 5 */
+-#define AG7XXX_ETH_FIFO_CFG_0			0x48
+-#define AG7XXX_ETH_FIFO_CFG_1			0x4c
+-#define AG7XXX_ETH_FIFO_CFG_2			0x50
+-#define AG7XXX_ETH_FIFO_CFG_3			0x54
+-#define AG7XXX_ETH_FIFO_CFG_4			0x58
+-#define AG7XXX_ETH_FIFO_CFG_5			0x5c
++#define AG7XXX_ETH_FIFO_CFG_0 0x48
++#define AG7XXX_ETH_FIFO_CFG_1 0x4c
++#define AG7XXX_ETH_FIFO_CFG_2 0x50
++#define AG7XXX_ETH_FIFO_CFG_3 0x54
++#define AG7XXX_ETH_FIFO_CFG_4 0x58
++#define AG7XXX_ETH_FIFO_CFG_5 0x5c
+ 
+ /* DMA Transfer Control for Queue 0 */
+-#define AG7XXX_ETH_DMA_TX_CTRL			0x180
+-#define AG7XXX_ETH_DMA_TX_CTRL_TXE		BIT(0)
++#define AG7XXX_ETH_DMA_TX_CTRL 0x180
++#define AG7XXX_ETH_DMA_TX_CTRL_TXE BIT(0)
+ 
+ /* Descriptor Address for Queue 0 Tx */
+-#define AG7XXX_ETH_DMA_TX_DESC			0x184
++#define AG7XXX_ETH_DMA_TX_DESC 0x184
+ 
+ /* DMA Tx Status */
+-#define AG7XXX_ETH_DMA_TX_STATUS		0x188
++#define AG7XXX_ETH_DMA_TX_STATUS 0x188
+ 
+ /* Rx Control */
+-#define AG7XXX_ETH_DMA_RX_CTRL			0x18c
+-#define AG7XXX_ETH_DMA_RX_CTRL_RXE		BIT(0)
++#define AG7XXX_ETH_DMA_RX_CTRL 0x18c
++#define AG7XXX_ETH_DMA_RX_CTRL_RXE BIT(0)
+ 
+ /* Pointer to Rx Descriptor */
+-#define AG7XXX_ETH_DMA_RX_DESC			0x190
++#define AG7XXX_ETH_DMA_RX_DESC 0x190
+ 
+ /* Rx Status */
+-#define AG7XXX_ETH_DMA_RX_STATUS		0x194
++#define AG7XXX_ETH_DMA_RX_STATUS 0x194
+ 
+ /* Custom register at 0x1805002C */
+-#define AG7XXX_ETH_XMII			0x2C
+-#define AG7XXX_ETH_XMII_TX_INVERT		BIT(31)
+-#define AG7XXX_ETH_XMII_RX_DELAY_LSB		28
+-#define AG7XXX_ETH_XMII_RX_DELAY_MASK		0x30000000
++#define AG7XXX_ETH_XMII 0x2C
++#define AG7XXX_ETH_XMII_TX_INVERT BIT(31)
++#define AG7XXX_ETH_XMII_RX_DELAY_LSB 28
++#define AG7XXX_ETH_XMII_RX_DELAY_MASK 0x30000000
+ #define AG7XXX_ETH_XMII_RX_DELAY_SET(x) \
+ 	(((x) << AG7XXX_ETH_XMII_RX_DELAY_LSB) & AG7XXX_ETH_XMII_RX_DELAY_MASK)
+-#define AG7XXX_ETH_XMII_TX_DELAY_LSB		26
+-#define AG7XXX_ETH_XMII_TX_DELAY_MASK		0x0c000000
++#define AG7XXX_ETH_XMII_TX_DELAY_LSB 26
++#define AG7XXX_ETH_XMII_TX_DELAY_MASK 0x0c000000
+ #define AG7XXX_ETH_XMII_TX_DELAY_SET(x) \
+ 	(((x) << AG7XXX_ETH_XMII_TX_DELAY_LSB) & AG7XXX_ETH_XMII_TX_DELAY_MASK)
+-#define AG7XXX_ETH_XMII_GIGE		BIT(25)
++#define AG7XXX_ETH_XMII_GIGE BIT(25)
+ 
+ /* Custom register at 0x18070000 */
+-#define AG7XXX_GMAC_ETH_CFG			0x00
+-#define AG7XXX_ETH_CFG_RXDV_DELAY_LSB		16
+-#define AG7XXX_ETH_CFG_RXDV_DELAY_MASK		0x00030000
+-#define AG7XXX_ETH_CFG_RXDV_DELAY_SET(x) \
+-	(((x) << AG7XXX_ETH_CFG_RXDV_DELAY_LSB) & AG7XXX_ETH_CFG_RXDV_DELAY_MASK)
+-#define AG7XXX_ETH_CFG_RXD_DELAY_LSB		14
+-#define AG7XXX_ETH_CFG_RXD_DELAY_MASK		0x0000c000
+-#define AG7XXX_ETH_CFG_RXD_DELAY_SET(x)	\
++#define AG7XXX_GMAC_ETH_CFG 0x00
++#define AG7XXX_ETH_CFG_RXDV_DELAY_LSB 16
++#define AG7XXX_ETH_CFG_RXDV_DELAY_MASK 0x00030000
++#define AG7XXX_ETH_CFG_RXDV_DELAY_SET(x)          \
++	(((x) << AG7XXX_ETH_CFG_RXDV_DELAY_LSB) & \
++	 AG7XXX_ETH_CFG_RXDV_DELAY_MASK)
++#define AG7XXX_ETH_CFG_RXD_DELAY_LSB 14
++#define AG7XXX_ETH_CFG_RXD_DELAY_MASK 0x0000c000
++#define AG7XXX_ETH_CFG_RXD_DELAY_SET(x) \
+ 	(((x) << AG7XXX_ETH_CFG_RXD_DELAY_LSB) & AG7XXX_ETH_CFG_RXD_DELAY_MASK)
+-#define AG7XXX_ETH_CFG_SW_PHY_ADDR_SWAP		BIT(8)
+-#define AG7XXX_ETH_CFG_SW_PHY_SWAP		BIT(7)
+-#define AG7XXX_ETH_CFG_SW_ONLY_MODE		BIT(6)
+-#define AG7XXX_ETH_CFG_GE0_ERR_EN		BIT(5)
+-#define AG7XXX_ETH_CFG_MII_GE0_SLAVE		BIT(4)
+-#define AG7XXX_ETH_CFG_MII_GE0_MASTER		BIT(3)
+-#define AG7XXX_ETH_CFG_GMII_GE0			BIT(2)
+-#define AG7XXX_ETH_CFG_MII_GE0			BIT(1)
+-#define AG7XXX_ETH_CFG_RGMII_GE0		BIT(0)
+-
+-#define CFG_TX_DESCR_NUM	8
+-#define CFG_RX_DESCR_NUM	8
+-#define CFG_ETH_BUFSIZE	2048
+-#define TX_TOTAL_BUFSIZE	(CFG_ETH_BUFSIZE * CFG_TX_DESCR_NUM)
+-#define RX_TOTAL_BUFSIZE	(CFG_ETH_BUFSIZE * CFG_RX_DESCR_NUM)
++#define AG7XXX_ETH_CFG_SW_PHY_ADDR_SWAP BIT(8)
++#define AG7XXX_ETH_CFG_SW_PHY_SWAP BIT(7)
++#define AG7XXX_ETH_CFG_SW_ONLY_MODE BIT(6)
++#define AG7XXX_ETH_CFG_GE0_ERR_EN BIT(5)
++#define AG7XXX_ETH_CFG_MII_GE0_SLAVE BIT(4)
++#define AG7XXX_ETH_CFG_MII_GE0_MASTER BIT(3)
++#define AG7XXX_ETH_CFG_GMII_GE0 BIT(2)
++#define AG7XXX_ETH_CFG_MII_GE0 BIT(1)
++#define AG7XXX_ETH_CFG_RGMII_GE0 BIT(0)
++
++/* AR8216/AR8229 built-in switch registers */
++#define AR8216_REG_CTRL 0x0000
++#define AR8216_CTRL_RESET BIT(31)
++#define AR8216_REG_FLOOD_MASK 0x002c
++#define AR8216_REG_ATU_CTRL 0x005c
++#define AR8216_ATU_CTRL_AGE_EN BIT(17)
++#define AR8216_ATU_CTRL_LEARN_CHANGE BIT(18)
++#define AR8216_REG_TAG_PRIORITY 0x0070
++#define AR8216_REG_GLOBAL_CPUPORT 0x0078
++#define AR8216_GLOBAL_CPUPORT_MIRROR_PORT_S 4
++#define AR8216_GLOBAL_CPUPORT_EN BIT(8)
++#define AR8216_REG_PORT_STATUS(_port) (0x0100 * ((_port) + 1))
++#define AR8216_REG_PORT_CTRL(_port) (AR8216_REG_PORT_STATUS(_port) + 0x4)
++#define AR8216_PORT_STATUS_TXMAC BIT(2)
++#define AR8216_PORT_STATUS_RXMAC BIT(3)
++#define AR8216_PORT_STATUS_TXFLOW BIT(4)
++#define AR8216_PORT_STATUS_RXFLOW BIT(5)
++#define AR8216_PORT_STATUS_DUPLEX BIT(6)
++#define AR8216_PORT_STATUS_LINK_UP BIT(8)
++#define AR8216_PORT_STATUS_LINK_AUTO BIT(9)
++#define AR8216_PORT_SPEED_1000M 2
++#define AR8229_REG_OPER_MODE0 0x04
++#define AR8229_OPER_MODE0_MAC_GMII_EN BIT(6)
++#define AR8229_REG_OPER_MODE1 0x08
++#define AR8229_REG_OPER_MODE1_PHY4_MII_EN BIT(28)
++#define AR8229_REG_QM_CTRL 0x003c
++#define AR8229_QM_CTRL_ARP_EN BIT(15)
++#define AR8229_FLOOD_MASK_UC_DP(_port) BIT(_port)
++#define AR8229_FLOOD_MASK_MC_DP(_port) BIT(16 + (_port))
++#define AR8229_FLOOD_MASK_BC_DP(_port) BIT(25 + (_port))
++#define AR8229_CPU_PORT 0
++#define AR8229_PORT5 5
++#define AR8229_PHY_COUNT 5
++#define AR8229_CPU_PORT_STATUS \
++	(AR8216_PORT_STATUS_LINK_UP | AR8216_PORT_SPEED_1000M | \
++	 AR8216_PORT_STATUS_TXMAC | AR8216_PORT_STATUS_RXMAC | \
++	 AR8216_PORT_STATUS_TXFLOW | AR8216_PORT_STATUS_RXFLOW | \
++	 AR8216_PORT_STATUS_DUPLEX)
++
++#define CFG_TX_DESCR_NUM 8
++#define CFG_RX_DESCR_NUM 8
++#define CFG_ETH_BUFSIZE 2048
++#define TX_TOTAL_BUFSIZE (CFG_ETH_BUFSIZE * CFG_TX_DESCR_NUM)
++#define RX_TOTAL_BUFSIZE (CFG_ETH_BUFSIZE * CFG_RX_DESCR_NUM)
+ 
+ /* DMA descriptor. */
+ struct ag7xxx_dma_desc {
+-	u32	data_addr;
+-#define AG7XXX_DMADESC_IS_EMPTY			BIT(31)
+-#define AG7XXX_DMADESC_FTPP_OVERRIDE_OFFSET	16
+-#define AG7XXX_DMADESC_PKT_SIZE_OFFSET		0
+-#define AG7XXX_DMADESC_PKT_SIZE_MASK		0xfff
+-	u32	config;
+-	u32	next_desc;
+-	u32	_pad[5];
++	u32 data_addr;
++#define AG7XXX_DMADESC_IS_EMPTY BIT(31)
++#define AG7XXX_DMADESC_FTPP_OVERRIDE_OFFSET 16
++#define AG7XXX_DMADESC_PKT_SIZE_OFFSET 0
++#define AG7XXX_DMADESC_PKT_SIZE_MASK 0xfff
++	u32 config;
++	u32 next_desc;
++	u32 _pad[5];
+ };
+ 
+ struct ar7xxx_eth_priv {
+-	struct ag7xxx_dma_desc	tx_mac_descrtable[CFG_TX_DESCR_NUM];
+-	struct ag7xxx_dma_desc	rx_mac_descrtable[CFG_RX_DESCR_NUM];
+-	char		txbuffs[TX_TOTAL_BUFSIZE] __aligned(ARCH_DMA_MINALIGN);
+-	char		rxbuffs[RX_TOTAL_BUFSIZE] __aligned(ARCH_DMA_MINALIGN);
+-
+-	void __iomem		*regs;
+-	void __iomem		*phyregs;
+-
+-	struct eth_device	*dev;
+-	struct phy_device	*phydev;
+-	struct mii_dev		*bus;
+-
+-	u32			interface;
+-	u32			tx_currdescnum;
+-	u32			rx_currdescnum;
+-	enum ag7xxx_model	model;
++	struct ag7xxx_dma_desc tx_mac_descrtable[CFG_TX_DESCR_NUM];
++	struct ag7xxx_dma_desc rx_mac_descrtable[CFG_RX_DESCR_NUM];
++	char txbuffs[TX_TOTAL_BUFSIZE] __aligned(ARCH_DMA_MINALIGN);
++	char rxbuffs[RX_TOTAL_BUFSIZE] __aligned(ARCH_DMA_MINALIGN);
++
++	void __iomem *regs;
++	void __iomem *phyregs;
++
++	struct eth_device *dev;
++	struct phy_device *phydev;
++	struct mii_dev *bus;
++
++	u32 interface;
++	u32 tx_currdescnum;
++	u32 rx_currdescnum;
++	enum ag7xxx_model model;
+ };
+ 
+ /*
+@@ -191,8 +231,7 @@ static int ag7xxx_switch_read(struct mii_dev *bus, int addr, int reg, u16 *val)
+ 	writel(0x0, regs + AG7XXX_ETH_MII_MGMT_CMD);
+ 	writel((addr << AG7XXX_ETH_MII_MGMT_ADDRESS_SHIFT) | reg,
+ 	       regs + AG7XXX_ETH_MII_MGMT_ADDRESS);
+-	writel(AG7XXX_ETH_MII_MGMT_CMD_READ,
+-	       regs + AG7XXX_ETH_MII_MGMT_CMD);
++	writel(AG7XXX_ETH_MII_MGMT_CMD_READ, regs + AG7XXX_ETH_MII_MGMT_CMD);
+ 
+ 	ret = wait_for_bit_le32(regs + AG7XXX_ETH_MII_MGMT_IND,
+ 				AG7XXX_ETH_MII_MGMT_IND_BUSY, 0, 1000, 0);
+@@ -244,7 +283,8 @@ static int ag7xxx_switch_reg_read(struct mii_dev *bus, int reg, u32 *val)
+ 		return -EINVAL;
+ 
+ 	if (priv->model == AG7XXX_MODEL_AG956X)
+-		ret = ag7xxx_switch_write(bus, phy_addr, reg_addr, (reg >> 9) & 0x1ff);
++		ret = ag7xxx_switch_write(bus, phy_addr, reg_addr,
++					  (reg >> 9) & 0x1ff);
+ 	else
+ 		ret = ag7xxx_switch_write(bus, phy_addr, reg_addr, reg >> 9);
+ 	if (ret)
+@@ -298,7 +338,8 @@ static int ag7xxx_switch_reg_write(struct mii_dev *bus, int reg, u32 val)
+ 		return -EINVAL;
+ 
+ 	if (priv->model == AG7XXX_MODEL_AG956X)
+-		ret = ag7xxx_switch_write(bus, phy_addr, reg_addr, (reg >> 9) & 0x1ff);
++		ret = ag7xxx_switch_write(bus, phy_addr, reg_addr,
++					  (reg >> 9) & 0x1ff);
+ 	else
+ 		ret = ag7xxx_switch_write(bus, phy_addr, reg_addr, reg >> 9);
+ 	if (ret)
+@@ -321,18 +362,22 @@ static int ag7xxx_switch_reg_write(struct mii_dev *bus, int reg, u32 val)
+ 	 *   others ... don't care
+ 	 */
+ 	if ((priv->model == AG7XXX_MODEL_AG933X) && (reg == 0x98)) {
+-		ret = ag7xxx_switch_write(bus, phy_temp, reg_temp | 0, val & 0xffff);
++		ret = ag7xxx_switch_write(bus, phy_temp, reg_temp | 0,
++					  val & 0xffff);
+ 		if (ret < 0)
+ 			return ret;
+ 
+-		ret = ag7xxx_switch_write(bus, phy_temp, reg_temp | 1, val >> 16);
++		ret = ag7xxx_switch_write(bus, phy_temp, reg_temp | 1,
++					  val >> 16);
+ 		if (ret < 0)
+ 			return ret;
+ 	} else {
+ 		if (priv->model == AG7XXX_MODEL_AG956X)
+-			ret = ag7xxx_switch_write(bus, phy_temp, reg_temp, val >> 16);
++			ret = ag7xxx_switch_write(bus, phy_temp, reg_temp,
++						  val >> 16);
+ 		else
+-			ret = ag7xxx_switch_write(bus, phy_temp, reg_temp | 1, val >> 16);
++			ret = ag7xxx_switch_write(bus, phy_temp, reg_temp | 1,
++						  val >> 16);
+ 		if (ret < 0)
+ 			return ret;
+ 
+@@ -341,7 +386,8 @@ static int ag7xxx_switch_reg_write(struct mii_dev *bus, int reg, u32 val)
+ 			reg_temp = reg_temp_w & 0x1f;
+ 		}
+ 
+-		ret = ag7xxx_switch_write(bus, phy_temp, reg_temp | 0, val & 0xffff);
++		ret = ag7xxx_switch_write(bus, phy_temp, reg_temp | 0,
++					  val & 0xffff);
+ 		if (ret < 0)
+ 			return ret;
+ 	}
+@@ -349,6 +395,29 @@ static int ag7xxx_switch_reg_write(struct mii_dev *bus, int reg, u32 val)
+ 	return 0;
+ }
+ 
++/*
++ * Wait for a self-clearing switch register bit. A switch left wedged by a
++ * previous crash never clears it, so bound the wait instead of hanging
++ * probe (and with it the boot) forever.
++ */
++static int ag7xxx_switch_wait_clear(struct ar7xxx_eth_priv *priv, u32 addr,
++				    u32 mask)
++{
++	ulong start = get_timer(0);
++	u32 reg;
++	int ret;
++
++	do {
++		ret = ag7xxx_switch_reg_read(priv->bus, addr, &reg);
++		if (ret)
++			return ret;
++		if (!(reg & mask))
++			return 0;
++	} while (get_timer(start) < 100);
++
++	return -ETIMEDOUT;
++}
++
+ static int ag7xxx_mdio_rw(struct mii_dev *bus, int addr, int reg, u32 val)
+ {
+ 	u32 data;
+@@ -383,14 +452,27 @@ static int ag7xxx_mdio_rw(struct mii_dev *bus, int addr, int reg, u32 val)
+ 
+ static int ag7xxx_mdio_read(struct mii_dev *bus, int addr, int devad, int reg)
+ {
++	struct ar7xxx_eth_priv *priv = bus->priv;
++	u16 val;
++	int ret;
++
++	if (priv->model == AG7XXX_MODEL_AG934X) {
++		ret = ag7xxx_switch_read(bus, addr, reg, &val);
++		return ret < 0 ? ret : val;
++	}
++
+ 	return ag7xxx_mdio_rw(bus, addr, reg, BIT(27));
+ }
+ 
+ static int ag7xxx_mdio_write(struct mii_dev *bus, int addr, int devad, int reg,
+ 			     u16 val)
+ {
++	struct ar7xxx_eth_priv *priv = bus->priv;
+ 	int ret;
+ 
++	if (priv->model == AG7XXX_MODEL_AG934X)
++		return ag7xxx_switch_write(bus, addr, reg, val);
++
+ 	ret = ag7xxx_mdio_rw(bus, addr, reg, val);
+ 	if (ret < 0)
+ 		return ret;
+@@ -411,7 +493,8 @@ static void ag7xxx_dma_clean_tx(struct udevice *dev)
+ 		curr = &priv->tx_mac_descrtable[i];
+ 		next = &priv->tx_mac_descrtable[(i + 1) % CFG_TX_DESCR_NUM];
+ 
+-		curr->data_addr = virt_to_phys(&priv->txbuffs[i * CFG_ETH_BUFSIZE]);
++		curr->data_addr =
++			virt_to_phys(&priv->txbuffs[i * CFG_ETH_BUFSIZE]);
+ 		curr->config = AG7XXX_DMADESC_IS_EMPTY;
+ 		curr->next_desc = virt_to_phys(next);
+ 	}
+@@ -435,7 +518,8 @@ static void ag7xxx_dma_clean_rx(struct udevice *dev)
+ 		curr = &priv->rx_mac_descrtable[i];
+ 		next = &priv->rx_mac_descrtable[(i + 1) % CFG_RX_DESCR_NUM];
+ 
+-		curr->data_addr = virt_to_phys(&priv->rxbuffs[i * CFG_ETH_BUFSIZE]);
++		curr->data_addr =
++			virt_to_phys(&priv->rxbuffs[i * CFG_ETH_BUFSIZE]);
+ 		curr->config = AG7XXX_DMADESC_IS_EMPTY;
+ 		curr->next_desc = virt_to_phys(next);
+ 	}
+@@ -487,8 +571,7 @@ static int ag7xxx_eth_send(struct udevice *dev, void *packet, int length)
+ 	flush_dcache_range(start, end);
+ 
+ 	/* Load the DMA descriptor and start TX DMA. */
+-	writel(AG7XXX_ETH_DMA_TX_CTRL_TXE,
+-	       priv->regs + AG7XXX_ETH_DMA_TX_CTRL);
++	writel(AG7XXX_ETH_DMA_TX_CTRL_TXE, priv->regs + AG7XXX_ETH_DMA_TX_CTRL);
+ 
+ 	/* Switch to next TX descriptor. */
+ 	priv->tx_currdescnum = (priv->tx_currdescnum + 1) % CFG_TX_DESCR_NUM;
+@@ -525,8 +608,7 @@ static int ag7xxx_eth_recv(struct udevice *dev, int flags, uchar **packetp)
+ 	return length;
+ }
+ 
+-static int ag7xxx_eth_free_pkt(struct udevice *dev, uchar *packet,
+-				   int length)
++static int ag7xxx_eth_free_pkt(struct udevice *dev, uchar *packet, int length)
+ {
+ 	struct ar7xxx_eth_priv *priv = dev_get_priv(dev);
+ 	struct ag7xxx_dma_desc *curr;
+@@ -562,8 +644,7 @@ static int ag7xxx_eth_start(struct udevice *dev)
+ 	       priv->regs + AG7XXX_ETH_DMA_TX_DESC);
+ 	writel(virt_to_phys(&priv->rx_mac_descrtable[priv->rx_currdescnum]),
+ 	       priv->regs + AG7XXX_ETH_DMA_RX_DESC);
+-	writel(AG7XXX_ETH_DMA_RX_CTRL_RXE,
+-	       priv->regs + AG7XXX_ETH_DMA_RX_CTRL);
++	writel(AG7XXX_ETH_DMA_RX_CTRL_RXE, priv->regs + AG7XXX_ETH_DMA_RX_CTRL);
+ 
+ 	return 0;
+ }
+@@ -574,13 +655,11 @@ static void ag7xxx_eth_stop(struct udevice *dev)
+ 
+ 	/* Stop the TX DMA. */
+ 	writel(0, priv->regs + AG7XXX_ETH_DMA_TX_CTRL);
+-	wait_for_bit_le32(priv->regs + AG7XXX_ETH_DMA_TX_CTRL, ~0, 0,
+-			  1000, 0);
++	wait_for_bit_le32(priv->regs + AG7XXX_ETH_DMA_TX_CTRL, ~0, 0, 1000, 0);
+ 
+ 	/* Stop the RX DMA. */
+ 	writel(0, priv->regs + AG7XXX_ETH_DMA_RX_CTRL);
+-	wait_for_bit_le32(priv->regs + AG7XXX_ETH_DMA_RX_CTRL, ~0, 0,
+-			  1000, 0);
++	wait_for_bit_le32(priv->regs + AG7XXX_ETH_DMA_RX_CTRL, ~0, 0, 1000, 0);
+ }
+ 
+ /*
+@@ -609,22 +688,22 @@ static void ag7xxx_hw_setup(struct udevice *dev)
+ 
+ 	setbits_be32(priv->regs + AG7XXX_ETH_CFG1,
+ 		     AG7XXX_ETH_CFG1_RX_RST | AG7XXX_ETH_CFG1_TX_RST |
+-		     AG7XXX_ETH_CFG1_SOFT_RST);
++			     AG7XXX_ETH_CFG1_SOFT_RST);
+ 
+ 	mdelay(10);
+ 
+ 	writel(AG7XXX_ETH_CFG1_RX_EN | AG7XXX_ETH_CFG1_TX_EN,
+ 	       priv->regs + AG7XXX_ETH_CFG1);
+ 
+-	if (priv->interface == PHY_INTERFACE_MODE_RMII)
++	if (priv->interface == PHY_INTERFACE_MODE_RMII ||
++	    priv->interface == PHY_INTERFACE_MODE_MII)
+ 		speed = AG7XXX_ETH_CFG2_IF_10_100;
+ 	else
+ 		speed = AG7XXX_ETH_CFG2_IF_1000;
+ 
+-	clrsetbits_be32(priv->regs + AG7XXX_ETH_CFG2,
+-			AG7XXX_ETH_CFG2_IF_SPEED_MASK,
+-			speed | AG7XXX_ETH_CFG2_PAD_CRC_EN |
+-			AG7XXX_ETH_CFG2_LEN_CHECK);
++	clrsetbits_be32(
++		priv->regs + AG7XXX_ETH_CFG2, AG7XXX_ETH_CFG2_IF_SPEED_MASK,
++		speed | AG7XXX_ETH_CFG2_PAD_CRC_EN | AG7XXX_ETH_CFG2_LEN_CHECK);
+ 
+ 	writel(0xfff0000, priv->regs + AG7XXX_ETH_FIFO_CFG_1);
+ 	writel(0x1fff, priv->regs + AG7XXX_ETH_FIFO_CFG_2);
+@@ -642,12 +721,18 @@ static int ag7xxx_mii_get_div(void)
+ 	ulong freq = get_bus_freq(0);
+ 
+ 	switch (freq / 1000000) {
+-	case 150:	return 0x7;
+-	case 175:	return 0x5;
+-	case 200:	return 0x4;
+-	case 210:	return 0x9;
+-	case 220:	return 0x9;
+-	default:	return 0x7;
++	case 150:
++		return 0x7;
++	case 175:
++		return 0x5;
++	case 200:
++		return 0x4;
++	case 210:
++		return 0x9;
++	case 220:
++		return 0x9;
++	default:
++		return 0x7;
+ 	}
+ }
+ 
+@@ -673,9 +758,10 @@ static int ag7xxx_mii_setup(struct udevice *dev)
+ 	if (priv->model == AG7XXX_MODEL_AG934X ||
+ 	    priv->model == AG7XXX_MODEL_AG953X ||
+ 	    priv->model == AG7XXX_MODEL_AG956X) {
++		/* AR934x: MDIO is on the PHY side (GMAC1 typically) */
+ 		writel(AG7XXX_ETH_MII_MGMT_CFG_RESET | reg,
+-		       priv->regs + AG7XXX_ETH_MII_MGMT_CFG);
+-		writel(reg, priv->regs + AG7XXX_ETH_MII_MGMT_CFG);
++		       priv->phyregs + AG7XXX_ETH_MII_MGMT_CFG);
++		writel(reg, priv->phyregs + AG7XXX_ETH_MII_MGMT_CFG);
+ 		return 0;
+ 	}
+ 
+@@ -721,11 +807,9 @@ static int ag933x_phy_setup_lan(struct udevice *dev)
+ 	if (ret)
+ 		return ret;
+ 
+-	do {
+-		ret = ag7xxx_switch_reg_read(priv->bus, 0, &reg);
+-		if (ret)
+-			return ret;
+-	} while (reg & BIT(31));
++	ret = ag7xxx_switch_wait_clear(priv, 0, BIT(31));
++	if (ret)
++		return ret;
+ 
+ 	/* Configure switch ports 0...3 (GMAC1) */
+ 	for (i = 0; i < 4; i++) {
+@@ -810,11 +894,9 @@ static int ag953x_phy_setup_lan(struct udevice *dev)
+ 	if (ret)
+ 		return ret;
+ 
+-	do {
+-		ret = ag7xxx_switch_reg_read(priv->bus, 0, &reg);
+-		if (ret)
+-			return ret;
+-	} while (reg & BIT(31));
++	ret = ag7xxx_switch_wait_clear(priv, 0, BIT(31));
++	if (ret)
++		return ret;
+ 
+ 	ret = ag7xxx_switch_reg_write(priv->bus, 0x100, 0x4e);
+ 	if (ret)
+@@ -837,7 +919,8 @@ static int ag953x_phy_setup_lan(struct udevice *dev)
+ 	}
+ 
+ 	for (i = 0; i < 5; i++) {
+-		ret = ag7xxx_switch_reg_write(priv->bus, (i + 2) * 0x100, BIT(9));
++		ret = ag7xxx_switch_reg_write(priv->bus, (i + 2) * 0x100,
++					      BIT(9));
+ 		if (ret)
+ 			return ret;
+ 	}
+@@ -886,11 +969,11 @@ static int ag933x_phy_setup_reset_set(struct udevice *dev, int port)
+ 	if (priv->model == AG7XXX_MODEL_AG953X ||
+ 	    priv->model == AG7XXX_MODEL_AG956X) {
+ 		ret = ag7xxx_switch_write(priv->bus, port, MII_ADVERTISE,
+-					ADVERTISE_ALL);
++					  ADVERTISE_ALL);
+ 	} else {
+ 		ret = ag7xxx_mdio_write(priv->bus, port, 0, MII_ADVERTISE,
+ 					ADVERTISE_ALL | ADVERTISE_PAUSE_CAP |
+-					ADVERTISE_PAUSE_ASYM);
++						ADVERTISE_PAUSE_ASYM);
+ 	}
+ 	if (ret)
+ 		return ret;
+@@ -910,7 +993,7 @@ static int ag933x_phy_setup_reset_set(struct udevice *dev, int port)
+ 	if (priv->model == AG7XXX_MODEL_AG953X ||
+ 	    priv->model == AG7XXX_MODEL_AG956X)
+ 		return ag7xxx_switch_write(priv->bus, port, MII_BMCR,
+-					 BMCR_ANENABLE | BMCR_RESET);
++					   BMCR_ANENABLE | BMCR_RESET);
+ 
+ 	return ag7xxx_mdio_write(priv->bus, port, 0, MII_BMCR,
+ 				 BMCR_ANENABLE | BMCR_RESET);
+@@ -924,19 +1007,28 @@ static int ag933x_phy_setup_reset_fin(struct udevice *dev, int port)
+ 
+ 	if (priv->model == AG7XXX_MODEL_AG953X ||
+ 	    priv->model == AG7XXX_MODEL_AG956X) {
++		int tries = 100;
++
+ 		do {
+-			ret = ag7xxx_switch_read(priv->bus, port, MII_BMCR, &reg);
++			ret = ag7xxx_switch_read(priv->bus, port, MII_BMCR,
++						 &reg);
+ 			if (ret < 0)
+ 				return ret;
+ 			mdelay(10);
+-		} while (reg & BMCR_RESET);
++		} while ((reg & BMCR_RESET) && --tries);
++		if (!tries)
++			return -ETIMEDOUT;
+ 	} else {
++		int tries = 100;
++
+ 		do {
+ 			ret = ag7xxx_mdio_read(priv->bus, port, 0, MII_BMCR);
+ 			if (ret < 0)
+ 				return ret;
+ 			mdelay(10);
+-		} while (ret & BMCR_RESET);
++		} while ((ret & BMCR_RESET) && --tries);
++		if (!tries)
++			return -ETIMEDOUT;
+ 	}
+ 
+ 	return 0;
+@@ -951,8 +1043,8 @@ static int ag933x_phy_setup_common(struct udevice *dev)
+ 	if (priv->model == AG7XXX_MODEL_AG933X)
+ 		phymax = 4;
+ 	else if (priv->model == AG7XXX_MODEL_AG934X ||
+-		priv->model == AG7XXX_MODEL_AG953X ||
+-		priv->model == AG7XXX_MODEL_AG956X)
++		 priv->model == AG7XXX_MODEL_AG953X ||
++		 priv->model == AG7XXX_MODEL_AG956X)
+ 		phymax = 5;
+ 	else
+ 		return -EINVAL;
+@@ -968,9 +1060,11 @@ static int ag933x_phy_setup_common(struct udevice *dev)
+ 
+ 		/* Read out link status */
+ 		if (priv->model == AG7XXX_MODEL_AG953X)
+-			ret = ag7xxx_switch_read(priv->bus, phymax, MII_MIPSCR, &reg);
++			ret = ag7xxx_switch_read(priv->bus, phymax, MII_MIPSCR,
++						 &reg);
+ 		else
+-			ret = ag7xxx_mdio_read(priv->bus, phymax, 0, MII_MIPSCR);
++			ret = ag7xxx_mdio_read(priv->bus, phymax, 0,
++					       MII_MIPSCR);
+ 		if (ret < 0)
+ 			return ret;
+ 
+@@ -994,7 +1088,8 @@ static int ag933x_phy_setup_common(struct udevice *dev)
+ 		/* Read out link status */
+ 		if (priv->model == AG7XXX_MODEL_AG953X ||
+ 		    priv->model == AG7XXX_MODEL_AG956X)
+-			ret = ag7xxx_switch_read(priv->bus, i, MII_MIPSCR, &reg);
++			ret = ag7xxx_switch_read(priv->bus, i, MII_MIPSCR,
++						 &reg);
+ 		else
+ 			ret = ag7xxx_mdio_read(priv->bus, i, 0, MII_MIPSCR);
+ 		if (ret < 0)
+@@ -1004,57 +1099,243 @@ static int ag933x_phy_setup_common(struct udevice *dev)
+ 	return 0;
+ }
+ 
+-static int ag934x_phy_setup(struct udevice *dev)
++static int ag934x_phy_setup_builtin_switch(struct udevice *dev)
+ {
+ 	struct ar7xxx_eth_priv *priv = dev_get_priv(dev);
+ 	int i, ret;
+ 	u32 reg;
+ 
+-	ret = ag7xxx_switch_reg_write(priv->bus, 0x624, 0x7f7f7f7f);
++	/*
++	 * AR934x built-in switch (AR8229/S27) initialization.
++	 * Mirrors the Linux AR8229 setup for the integrated switch.
++	 *
++	 * Switch topology:
++	 *   PHY 0-3 = LAN ports (switch ports 1-4)
++	 *   PHY 4   = WAN port (switch port 5)
++	 *   Port 0  = CPU port (GMAC1 via GMII for LAN)
++	 *   GMAC0 connects to PHY4 via MII for WAN
++	 */
++
++	if (priv->interface == PHY_INTERFACE_MODE_MII) {
++		/*
++		 * GMAC0 (WAN) - configure WAN port connection to GE0.
++		 * Full switch init is done by GMAC1 probe.
++		 */
++		/* Set wan port connect to GE0 */
++		ret = ag7xxx_switch_reg_read(priv->bus, AR8229_REG_OPER_MODE1,
++					     &reg);
++		if (ret)
++			return ret;
++		ret = ag7xxx_switch_reg_write(priv->bus,
++					      AR8229_REG_OPER_MODE1,
++					      reg |
++					      AR8229_REG_OPER_MODE1_PHY4_MII_EN);
++		if (ret)
++			return ret;
++
++		/* Configure WAN PHY4 for autoneg */
++		ret = ag7xxx_mdio_write(priv->bus, AR8229_PHY_COUNT - 1, 0,
++					MII_BMCR,
++					BMCR_ANENABLE | BMCR_ANRESTART);
++		return ret;
++	}
++
++	/* GMAC1 (LAN/GMII) - full switch initialization */
++	/* Read switch ID before reset */
++	ret = ag7xxx_switch_reg_read(priv->bus, AR8216_REG_CTRL, &reg);
++	if (ret) {
++		printf("ag934x: Cannot read switch ID (ret=%d)\n", ret);
++		return ret;
++	}
++	debug("ag934x: Switch ID=0x%08x\n", reg);
++
++	/* Reset the switch */
++	ret = ag7xxx_switch_reg_write(priv->bus, AR8216_REG_CTRL,
++				      AR8216_CTRL_RESET);
+ 	if (ret)
+ 		return ret;
+-	ret = ag7xxx_switch_reg_write(priv->bus, 0x10, 0x40000000);
++
++	ret = ag7xxx_switch_wait_clear(priv, AR8216_REG_CTRL, AR8216_CTRL_RESET);
++	if (ret) {
++		printf("ag934x: switch reset timed out (ret=%d)\n", ret);
++		return ret;
++	}
++	debug("ag934x: Switch reset done\n");
++
++	/* CPU port: link up, 1000Mbps full duplex, RX/TX flow control. */
++	ret = ag7xxx_switch_reg_write(priv->bus,
++				      AR8216_REG_PORT_STATUS(AR8229_CPU_PORT),
++				      AR8229_CPU_PORT_STATUS);
+ 	if (ret)
+ 		return ret;
+-	ret = ag7xxx_switch_reg_write(priv->bus, 0x4, 0x07600000);
++
++	/* Set GMII mode in global config register */
++	ret = ag7xxx_switch_reg_read(priv->bus, AR8229_REG_OPER_MODE0, &reg);
+ 	if (ret)
+ 		return ret;
+-	ret = ag7xxx_switch_reg_write(priv->bus, 0xc, 0x01000000);
++	ret = ag7xxx_switch_reg_write(priv->bus, AR8229_REG_OPER_MODE0,
++				      reg | AR8229_OPER_MODE0_MAC_GMII_EN);
+ 	if (ret)
+ 		return ret;
+-	ret = ag7xxx_switch_reg_write(priv->bus, 0x7c, 0x0000007e);
++
++	/* Set WAN port connect to GE0 (must be after switch reset) */
++	ret = ag7xxx_switch_reg_read(priv->bus, AR8229_REG_OPER_MODE1, &reg);
++	if (ret)
++		return ret;
++	ret = ag7xxx_switch_reg_write(priv->bus, AR8229_REG_OPER_MODE1,
++				      reg | AR8229_REG_OPER_MODE1_PHY4_MII_EN);
+ 	if (ret)
+ 		return ret;
+ 
+-	/* AR8327/AR8328 v1.0 fixup */
+-	ret = ag7xxx_switch_reg_read(priv->bus, 0, &reg);
++	/* Disable switch port 5 to avoid conflict with PHY4 on GMAC0 MII. */
++	ret = ag7xxx_switch_reg_write(priv->bus,
++				      AR8216_REG_PORT_STATUS(AR8229_PORT5), 0);
+ 	if (ret)
+ 		return ret;
+-	if ((reg & 0xffff) == 0x1201) {
+-		for (i = 0; i < 5; i++) {
+-			ret = ag7xxx_mdio_write(priv->bus, i, 0, 0x1d, 0x0);
+-			if (ret)
+-				return ret;
+-			ret = ag7xxx_mdio_write(priv->bus, i, 0, 0x1e, 0x02ea);
+-			if (ret)
+-				return ret;
+-			ret = ag7xxx_mdio_write(priv->bus, i, 0, 0x1d, 0x3d);
+-			if (ret)
+-				return ret;
+-			ret = ag7xxx_mdio_write(priv->bus, i, 0, 0x1e, 0x68a0);
+-			if (ret)
+-				return ret;
+-		}
++
++	/* Configure all PHYs 0-4 for autoneg */
++	for (i = 0; i < AR8229_PHY_COUNT; i++) {
++		ret = ag7xxx_mdio_write(priv->bus, i, 0, MII_BMCR,
++					BMCR_ANENABLE | BMCR_ANRESTART);
++		if (ret)
++			return ret;
+ 	}
+ 
+-	ret = ag7xxx_switch_reg_read(priv->bus, 0x66c, &reg);
++	/* Configure LAN switch ports 1-4 for PHY-driven link state. */
++	for (i = 1; i < AR8229_PORT5; i++) {
++		ret = ag7xxx_switch_reg_write(priv->bus,
++					      AR8216_REG_PORT_STATUS(i),
++					      AR8216_PORT_STATUS_LINK_AUTO);
++		if (ret)
++			return ret;
++	}
++
++	/* Enable CPU port and disable mirror port. */
++	ret = ag7xxx_switch_reg_write(priv->bus, AR8216_REG_GLOBAL_CPUPORT,
++				      AR8216_GLOBAL_CPUPORT_EN |
++				      (15 << AR8216_GLOBAL_CPUPORT_MIRROR_PORT_S));
++	if (ret)
++		return ret;
++
++	/* Disable Atheros header on CPU port */
++	ret = ag7xxx_switch_reg_write(priv->bus,
++				      AR8216_REG_PORT_CTRL(AR8229_CPU_PORT),
++				      0x4004);
++	if (ret)
++		return ret;
++
++	/* Tag priority mapping */
++	ret = ag7xxx_switch_reg_write(priv->bus, AR8216_REG_TAG_PRIORITY,
++				      0xfa50);
++	if (ret)
++		return ret;
++
++	/* Enable address aging and MAC learn-change updates. */
++	ret = ag7xxx_switch_reg_write(priv->bus, AR8216_REG_ATU_CTRL,
++				      0x2b | AR8216_ATU_CTRL_AGE_EN |
++				      AR8216_ATU_CTRL_LEARN_CHANGE);
++	if (ret)
++		return ret;
++
++	/* Enable ARP frame acknowledge on AR8229. */
++	ret = ag7xxx_switch_reg_read(priv->bus, AR8229_REG_QM_CTRL, &reg);
+ 	if (ret)
+ 		return ret;
+-	reg &= ~0x70000;
+-	ret = ag7xxx_switch_reg_write(priv->bus, 0x66c, reg);
++	ret = ag7xxx_switch_reg_write(priv->bus, AR8229_REG_QM_CTRL,
++				      reg | AR8229_QM_CTRL_ARP_EN);
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * Flood unknown unicast, multicast and broadcast frames to CPU port.
++	 * AR8229 broadcast flood starts at bit 25, unlike older AR8216 CPU
++	 * broadcast enable at bit 26.
++	 */
++	ret = ag7xxx_switch_reg_read(priv->bus, AR8216_REG_FLOOD_MASK, &reg);
++	if (ret)
++		return ret;
++	ret = ag7xxx_switch_reg_write(priv->bus, AR8216_REG_FLOOD_MASK,
++				      reg |
++				      AR8229_FLOOD_MASK_BC_DP(AR8229_CPU_PORT) |
++				      AR8229_FLOOD_MASK_MC_DP(AR8229_CPU_PORT) |
++				      AR8229_FLOOD_MASK_UC_DP(AR8229_CPU_PORT));
++	if (ret)
++		return ret;
++
++	/* Verify key registers */
++	ag7xxx_switch_reg_read(priv->bus,
++			       AR8216_REG_PORT_STATUS(AR8229_CPU_PORT), &reg);
++	debug("ag934x: CPU port status=0x%08x\n", reg);
++	ag7xxx_switch_reg_read(priv->bus, AR8229_REG_OPER_MODE0, &reg);
++	debug("ag934x: Mode ctrl=0x%08x\n", reg);
++
++	return 0;
++}
++
++static int ag934x_phy_setup(struct udevice *dev)
++{
++	struct ar7xxx_eth_priv *priv = dev_get_priv(dev);
++	int i, ret;
++	u32 reg;
++
++	/* Try to detect if an external AR8327/AR8328 switch exists */
++	ret = ag7xxx_switch_reg_read(priv->bus, 0, &reg);
++	if (ret == 0 &&
++	    ((reg & 0xffff) == 0x1201 || (reg & 0xffff) == 0x1301)) {
++		/* AR8327/AR8328 detected - use complex initialization */
++		debug("ag934x: AR8327/AR8328 switch detected (ID: 0x%04x)\n",
++		      reg & 0xffff);
++
++		ret = ag7xxx_switch_reg_write(priv->bus, 0x624, 0x7f7f7f7f);
++		if (ret)
++			return ret;
++		ret = ag7xxx_switch_reg_write(priv->bus, 0x10, 0x40000000);
++		if (ret)
++			return ret;
++		ret = ag7xxx_switch_reg_write(priv->bus, 0x4, 0x07600000);
++		if (ret)
++			return ret;
++		ret = ag7xxx_switch_reg_write(priv->bus, 0xc, 0x01000000);
++		if (ret)
++			return ret;
++		ret = ag7xxx_switch_reg_write(priv->bus, 0x7c, 0x0000007e);
++		if (ret)
++			return ret;
++
++		/* AR8327/AR8328 v1.0 fixup */
++		if ((reg & 0xffff) == 0x1201) {
++			for (i = 0; i < 5; i++) {
++				ret = ag7xxx_mdio_write(priv->bus, i, 0, 0x1d,
++							0x0);
++				if (ret)
++					return ret;
++				ret = ag7xxx_mdio_write(priv->bus, i, 0, 0x1e,
++							0x02ea);
++				if (ret)
++					return ret;
++				ret = ag7xxx_mdio_write(priv->bus, i, 0, 0x1d,
++							0x3d);
++				if (ret)
++					return ret;
++				ret = ag7xxx_mdio_write(priv->bus, i, 0, 0x1e,
++							0x68a0);
++				if (ret)
++					return ret;
++			}
++		}
++
++		ret = ag7xxx_switch_reg_read(priv->bus, 0x66c, &reg);
++		if (ret)
++			return ret;
++		reg &= ~0x70000;
++		ret = ag7xxx_switch_reg_write(priv->bus, 0x66c, reg);
++		if (ret)
++			return ret;
++	} else {
++		/* Built-in switch (AR8229/S27) - full switch init */
++		return ag934x_phy_setup_builtin_switch(dev);
++	}
++
+ 	return 0;
+ }
+ 
+@@ -1211,8 +1492,8 @@ static int ag7xxx_eth_probe(struct udevice *dev)
+ 	iobase = map_physmem(pdata->iobase, 0x200, MAP_NOCACHE);
+ 	phyiobase = map_physmem(phyreg, 0x200, MAP_NOCACHE);
+ 
+-	debug("%s, iobase=%p, phyiobase=%p, priv=%p\n",
+-	      __func__, iobase, phyiobase, priv);
++	debug("%s, iobase=%p, phyiobase=%p, priv=%p\n", __func__, iobase,
++	      phyiobase, priv);
+ 	priv->regs = iobase;
+ 	priv->phyregs = phyiobase;
+ 	priv->interface = pdata->phy_interface;
+@@ -1227,6 +1508,12 @@ static int ag7xxx_eth_probe(struct udevice *dev)
+ 	ret = ag7xxx_mac_probe(dev);
+ 	debug("%s, ret=%d\n", __func__, ret);
+ 
++	/* Cleanup MDIO if MAC probe failed to prevent name collision on retry */
++	if (ret) {
++		mdio_unregister(priv->bus);
++		mdio_free(priv->bus);
++	}
++
+ 	return ret;
+ }
+ 
+@@ -1242,12 +1529,12 @@ static int ag7xxx_eth_remove(struct udevice *dev)
+ }
+ 
+ static const struct eth_ops ag7xxx_eth_ops = {
+-	.start			= ag7xxx_eth_start,
+-	.send			= ag7xxx_eth_send,
+-	.recv			= ag7xxx_eth_recv,
+-	.free_pkt		= ag7xxx_eth_free_pkt,
+-	.stop			= ag7xxx_eth_stop,
+-	.write_hwaddr		= ag7xxx_eth_write_hwaddr,
++	.start = ag7xxx_eth_start,
++	.send = ag7xxx_eth_send,
++	.recv = ag7xxx_eth_recv,
++	.free_pkt = ag7xxx_eth_free_pkt,
++	.stop = ag7xxx_eth_stop,
++	.write_hwaddr = ag7xxx_eth_write_hwaddr,
+ };
+ 
+ static int ag7xxx_eth_of_to_plat(struct udevice *dev)
+@@ -1275,18 +1562,18 @@ static const struct udevice_id ag7xxx_eth_ids[] = {
+ 	{ .compatible = "qca,ag934x-mac", .data = AG7XXX_MODEL_AG934X },
+ 	{ .compatible = "qca,ag953x-mac", .data = AG7XXX_MODEL_AG953X },
+ 	{ .compatible = "qca,ag956x-mac", .data = AG7XXX_MODEL_AG956X },
+-	{ }
++	{}
+ };
+ 
+ U_BOOT_DRIVER(eth_ag7xxx) = {
+-	.name		= "eth_ag7xxx",
+-	.id		= UCLASS_ETH,
+-	.of_match	= ag7xxx_eth_ids,
++	.name = "eth_ag7xxx",
++	.id = UCLASS_ETH,
++	.of_match = ag7xxx_eth_ids,
+ 	.of_to_plat = ag7xxx_eth_of_to_plat,
+-	.probe		= ag7xxx_eth_probe,
+-	.remove		= ag7xxx_eth_remove,
+-	.ops		= &ag7xxx_eth_ops,
+-	.priv_auto	= sizeof(struct ar7xxx_eth_priv),
+-	.plat_auto	= sizeof(struct eth_pdata),
+-	.flags		= DM_FLAG_ALLOC_PRIV_DMA,
++	.probe = ag7xxx_eth_probe,
++	.remove = ag7xxx_eth_remove,
++	.ops = &ag7xxx_eth_ops,
++	.priv_auto = sizeof(struct ar7xxx_eth_priv),
++	.plat_auto = sizeof(struct eth_pdata),
++	.flags = DM_FLAG_ALLOC_PRIV_DMA,
+ };
+diff --git a/drivers/usb/host/ehci-generic.c b/drivers/usb/host/ehci-generic.c
+index 57f1bcbd9c0..8d052aa9834 100644
+--- a/drivers/usb/host/ehci-generic.c
++++ b/drivers/usb/host/ehci-generic.c
+@@ -35,7 +35,7 @@ static int ehci_enable_vbus_supply(struct udevice *dev)
+ 
+ 	ret = device_get_supply_regulator(dev, "vbus-supply",
+ 					  &priv->vbus_supply);
+-	if (ret && ret != -ENOENT)
++	if (ret && ret != -ENOENT && ret != -ENOSYS)
+ 		return ret;
+ 
+ 	ret = regulator_set_enable_if_allowed(priv->vbus_supply, true);
+@@ -79,7 +79,7 @@ static int ehci_usb_probe(struct udevice *dev)
+ 	}
+ 
+ 	err = reset_get_bulk(dev, &priv->resets);
+-	if (err && err != -ENOENT) {
++	if (err && err != -ENOENT && err != -ENOTSUPP) {
+ 		dev_err(dev, "Failed to get resets (err=%d)\n", err);
+ 		goto clk_err;
+ 	}
+diff --git a/include/configs/hak5_tetra.h b/include/configs/hak5_tetra.h
+new file mode 100644
+index 00000000000..4c88b899979
+--- /dev/null
++++ b/include/configs/hak5_tetra.h
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * Copyright (C) 2025 Hak5 WiFi Pineapple TETRA
++ * Based on TP-Link WDR4300 by Marek Vasut <marex@denx.de>
++ */
++
++#ifndef __CONFIG_H
++#define __CONFIG_H
++
++/* TETRA uses kseg0 (0x80000000) for RAM, 128MB */
++#define CFG_SYS_SDRAM_BASE 0x80000000
++
++#define CFG_SYS_INIT_RAM_ADDR 0xbd000000
++#define CFG_SYS_INIT_RAM_SIZE 0x8000
++
++/*
++ * Serial Port
++ */
++#define CFG_SYS_NS16550_CLK 40000000
++
++/*
++ * NAND Flash
++ */
++#define CFG_SYS_NAND_BASE 0x1b000000
++
++/*
++ * Network Configuration
++ */
++#define CFG_EXTRA_ENV_SETTINGS          \
++	"ipaddr=192.168.3.5\0"          \
++	"serverip=192.168.3.177\0"      \
++	"netmask=255.255.255.0\0"       \
++	"ethact=eth1\0"                 \
++	"loadaddr=0x81000000\0"         \
++	"bootfile=tetra-kernel.bin\0"    \
++	"netboot=dhcp && tftpboot ${loadaddr} ${bootfile} && bootm ${loadaddr}\0" \
++	"nandboot=ubi part ubi && ubi read ${loadaddr} kernel && bootm ${loadaddr}\0"
++
++#endif /* __CONFIG_H */

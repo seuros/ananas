@@ -1,0 +1,44 @@
+From 997f7382b02fa39ecebee0716c9c7f413004fb09 Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 09:00:37 +0000
+Subject: [PATCH 07/41] bringup: 010-MIPS-ath79-remove-dead-symbols.patch
+
+---
+ arch/mips/ath79/Kconfig | 21 ---------------------
+ 1 file changed, 21 deletions(-)
+
+diff --git a/arch/mips/ath79/Kconfig b/arch/mips/ath79/Kconfig
+index 04154128c4de..2ef37020605d 100644
+--- a/arch/mips/ath79/Kconfig
++++ b/arch/mips/ath79/Kconfig
+@@ -5,27 +5,6 @@ config SOC_AR71XX
+ 	select HAVE_PCI
+ 	def_bool n
+ 
+-config SOC_AR724X
+-	select HAVE_PCI
+-	select PCI_AR724X if PCI
+-	def_bool n
+-
+-config SOC_AR913X
+-	def_bool n
+-
+-config SOC_AR933X
+-	def_bool n
+-
+-config SOC_AR934X
+-	select HAVE_PCI
+-	select PCI_AR724X if PCI
+-	def_bool n
+-
+-config SOC_QCA955X
+-	select HAVE_PCI
+-	select PCI_AR724X if PCI
+-	def_bool n
+-
+ config PCI_AR724X
+ 	def_bool n
+ 
+-- 
+2.56.1
+

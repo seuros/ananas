@@ -1,0 +1,3 @@
+# refbox: bring the lab scenario up at boot (RAM image, so every reset starts here)
+( sleep 40; [ -x /usr/bin/refbox ] && refbox apply /etc/refbox/scenarios/dual-ap-mon.scn >/tmp/refbox-boot.log 2>&1 ) &
+exit 0

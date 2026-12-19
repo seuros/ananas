@@ -1,0 +1,623 @@
+From 1e8081112cdf71c5f7f2c9cf3ef05f0c592784a8 Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 12:25:46 +0000
+Subject: [PATCH 36/41] bringup: 371 SoC device, 020 pci, 101 eth switch reset,
+ 357 wdt core (merged with fuzz)
+
+---
+ arch/mips/Kconfig               |   2 +
+ arch/mips/ath79/setup.c         |  45 +++++-
+ arch/mips/pci/Makefile          |   1 -
+ drivers/pci/controller/Kconfig  |  16 ++
+ drivers/pci/controller/Makefile |   2 +
+ drivers/reset/reset-ath79.c     |  47 +++++-
+ drivers/watchdog/Kconfig        |   1 +
+ drivers/watchdog/ath79_wdt.c    | 268 +++++++++-----------------------
+ 8 files changed, 173 insertions(+), 209 deletions(-)
+
+diff --git a/arch/mips/Kconfig b/arch/mips/Kconfig
+index c5d5d130b144..71ab88fdaada 100644
+--- a/arch/mips/Kconfig
++++ b/arch/mips/Kconfig
+@@ -237,7 +237,9 @@ config ATH79
+ 	select PINCTRL
+ 	select COMMON_CLK
+ 	select IRQ_MIPS_CPU
++	select PCI_DRIVERS_GENERIC
+ 	select SYS_HAS_CPU_MIPS32_R2
++	select SOC_BUS
+ 	select SYS_HAS_EARLY_PRINTK
+ 	select SYS_SUPPORTS_32BIT_KERNEL
+ 	select SYS_SUPPORTS_BIG_ENDIAN
+diff --git a/arch/mips/ath79/setup.c b/arch/mips/ath79/setup.c
+index 9db8e5e284af..ad83b8343b86 100644
+--- a/arch/mips/ath79/setup.c
++++ b/arch/mips/ath79/setup.c
+@@ -20,6 +20,8 @@
+ #include <linux/of_clk.h>
+ #include <linux/of_fdt.h>
+ #include <linux/irqchip.h>
++#include <linux/slab.h>
++#include <linux/sys_soc.h>
+ 
+ #include <asm/bootinfo.h>
+ #include <asm/idle.h>
+@@ -35,6 +37,7 @@
+ #define ATH79_SYS_TYPE_LEN	64
+ 
+ static char ath79_sys_type[ATH79_SYS_TYPE_LEN];
++static char ath79_soc_id[16];
+ 
+ static void ath79_halt(void)
+ {
+@@ -189,17 +192,53 @@ static void __init ath79_detect_sys_type(void)
+ 	if (ver == 1)
+ 		ath79_soc_rev = rev;
+ 
+-	if (soc_is_qca953x() || soc_is_qca955x() || soc_is_qca956x())
++	if (soc_is_qca953x() || soc_is_qca955x() || soc_is_qca956x()) {
+ 		sprintf(ath79_sys_type, "Qualcomm Atheros QCA%s ver %u rev %u",
+ 			chip, ver, rev);
+-	else if (soc_is_tp9343())
++		snprintf(ath79_soc_id, sizeof(ath79_soc_id), "QCA%s", chip);
++	} else if (soc_is_tp9343()) {
+ 		sprintf(ath79_sys_type, "Qualcomm Atheros TP%s rev %u",
+ 			chip, rev);
+-	else
++		snprintf(ath79_soc_id, sizeof(ath79_soc_id), "TP%s", chip);
++	} else {
+ 		sprintf(ath79_sys_type, "Atheros AR%s rev %u", chip, rev);
++		snprintf(ath79_soc_id, sizeof(ath79_soc_id), "AR%s", chip);
++	}
+ 	pr_info("SoC: %s\n", ath79_sys_type);
+ }
+ 
++/*
++ * Drivers of the SoC's built-in blocks, the wireless MAC among them, need
++ * the revision of the SoC. Export it through the SoC bus.
++ */
++static int __init ath79_soc_dev_init(void)
++{
++	struct soc_device_attribute *attr;
++	struct soc_device *soc_dev;
++
++	attr = kzalloc(sizeof(*attr), GFP_KERNEL);
++	if (!attr)
++		return -ENOMEM;
++
++	attr->family = "Atheros";
++	attr->soc_id = ath79_soc_id;
++	attr->revision = kasprintf(GFP_KERNEL, "%u", ath79_soc_rev);
++	if (!attr->revision) {
++		kfree(attr);
++		return -ENOMEM;
++	}
++
++	soc_dev = soc_device_register(attr);
++	if (IS_ERR(soc_dev)) {
++		kfree(attr->revision);
++		kfree(attr);
++		return PTR_ERR(soc_dev);
++	}
++
++	return 0;
++}
++arch_initcall(ath79_soc_dev_init);
++
+ const char *get_system_type(void)
+ {
+ 	return ath79_sys_type;
+diff --git a/arch/mips/pci/Makefile b/arch/mips/pci/Makefile
+index 7fe64bef457c..6457ded119cd 100644
+--- a/arch/mips/pci/Makefile
++++ b/arch/mips/pci/Makefile
+@@ -23,7 +23,6 @@ obj-$(CONFIG_PCI_XTALK_BRIDGE)	+= pci-xtalk-bridge.o
+ #
+ # These are still pretty much in the old state, watch, go blind.
+ #
+-obj-$(CONFIG_ATH79)		+= fixup-ath79.o
+ obj-$(CONFIG_MIPS_COBALT)	+= fixup-cobalt.o
+ obj-$(CONFIG_LEMOTE_FULOONG2E)	+= fixup-fuloong2e.o ops-loongson2.o
+ obj-$(CONFIG_LEMOTE_MACH2F)	+= fixup-lemote2f.o ops-loongson2.o
+diff --git a/drivers/pci/controller/Kconfig b/drivers/pci/controller/Kconfig
+index d246bbe37948..c3f9cf66b2c2 100644
+--- a/drivers/pci/controller/Kconfig
++++ b/drivers/pci/controller/Kconfig
+@@ -54,6 +54,22 @@ config PCIE_APPLE
+ 
+ 	  If unsure, say Y if you have an Apple Silicon system.
+ 
++config PCI_ATH79
++	bool "Atheros PCI controller"
++	depends on ATH79 || (MIPS && COMPILE_TEST)
++	depends on OF
++	help
++	  Say Y here to enable support for the PCI host controller found on
++	  the Atheros AR71xx family of SoCs.
++
++config PCIE_ATH79
++	bool "Atheros AR724x PCIe controller"
++	depends on ATH79 || (MIPS && COMPILE_TEST)
++	depends on OF
++	help
++	  Say Y here to enable support for the PCIe host controller found on
++	  newer Atheros SoCs.
++
+ config PCI_VERSATILE
+ 	bool "ARM Versatile PB PCI controller"
+ 	depends on ARCH_VERSATILE || COMPILE_TEST
+diff --git a/drivers/pci/controller/Makefile b/drivers/pci/controller/Makefile
+index d478743b5142..2864d35a0f22 100644
+--- a/drivers/pci/controller/Makefile
++++ b/drivers/pci/controller/Makefile
+@@ -39,6 +39,8 @@ obj-$(CONFIG_VMD) += vmd.o
+ obj-$(CONFIG_PCIE_BRCMSTB) += pcie-brcmstb.o
+ obj-$(CONFIG_PCI_LOONGSON) += pci-loongson.o
+ obj-$(CONFIG_PCIE_HISI_ERR) += pcie-hisi-error.o
++obj-$(CONFIG_PCI_ATH79) += pci-ath79.o
++obj-$(CONFIG_PCIE_ATH79) += pcie-ath79.o
+ obj-$(CONFIG_PCIE_APPLE) += pcie-apple.o
+ obj-$(CONFIG_PCIE_MT7621) += pcie-mt7621.o
+ obj-$(CONFIG_PCIE_ASPEED) += pcie-aspeed.o
+diff --git a/drivers/reset/reset-ath79.c b/drivers/reset/reset-ath79.c
+index 7ecba9e38f16..80ec67544e09 100644
+--- a/drivers/reset/reset-ath79.c
++++ b/drivers/reset/reset-ath79.c
+@@ -11,24 +11,24 @@
+ #include <linux/platform_device.h>
+ #include <linux/reset-controller.h>
+ #include <linux/reboot.h>
++#include <linux/delay.h>
++#include <linux/of.h>
+ 
+ struct ath79_reset {
++	struct platform_device *pdev;
+ 	struct reset_controller_dev rcdev;
+ 	void __iomem *base;
+ 	spinlock_t lock;
+ };
+ 
+ #define FULL_CHIP_RESET 24
++#define ETH_SWITCH_RESET 8
++#define ETH_SWITCH_ARESET 12
+ 
+-static int ath79_reset_update(struct reset_controller_dev *rcdev,
++static void __ath79_reset_update_unlocked(struct ath79_reset *ath79_reset,
+ 			unsigned long id, bool assert)
+ {
+-	struct ath79_reset *ath79_reset =
+-		container_of(rcdev, struct ath79_reset, rcdev);
+-	unsigned long flags;
+ 	u32 val;
+-
+-	spin_lock_irqsave(&ath79_reset->lock, flags);
+ 	val = readl(ath79_reset->base);
+ 	if (assert)
+ 		val |= BIT(id);
+@@ -37,6 +37,17 @@ static int ath79_reset_update(struct reset_controller_dev *rcdev,
+ 	writel(val, ath79_reset->base);
+ 	/* Flush cache */
+ 	readl(ath79_reset->base);
++}
++
++static int ath79_reset_update(struct reset_controller_dev *rcdev,
++			unsigned long id, bool assert)
++{
++	struct ath79_reset *ath79_reset =
++		container_of(rcdev, struct ath79_reset, rcdev);
++	unsigned long flags;
++
++	spin_lock_irqsave(&ath79_reset->lock, flags);
++	__ath79_reset_update_unlocked(ath79_reset, id, assert);
+ 	spin_unlock_irqrestore(&ath79_reset->lock, flags);
+ 
+ 	return 0;
+@@ -75,8 +86,28 @@ static const struct reset_control_ops ath79_reset_ops = {
+ static int ath79_reset_restart_handler(struct sys_off_data *data)
+ {
+ 	struct ath79_reset *ath79_reset = data->cb_data;
++	unsigned long flags;
+ 
+-	ath79_reset_assert(&ath79_reset->rcdev, FULL_CHIP_RESET);
++	spin_lock_irqsave(&ath79_reset->lock, flags);
++
++	if (of_device_is_compatible(ath79_reset->pdev->dev.of_node, "qca,ar9340-reset")) {
++		/**
++		 * AR9344 has been observed to hang on reboot in rare cases.
++		 *
++		 * Datasheet states to reset the ETH switch systems before asserting
++		 * full chip reset. See page 111 of the AR9344 datasheet.
++		 */
++		__ath79_reset_update_unlocked(ath79_reset, ETH_SWITCH_RESET, true);
++		mdelay(1);
++		__ath79_reset_update_unlocked(ath79_reset, ETH_SWITCH_ARESET, true);
++		mdelay(1);
++		__ath79_reset_update_unlocked(ath79_reset, FULL_CHIP_RESET, true);
++		mdelay(10);
++	} else {
++		__ath79_reset_update_unlocked(ath79_reset, FULL_CHIP_RESET, true);
++	}
++
++	spin_unlock_irqrestore(&ath79_reset->lock, flags);
+ 
+ 	return NOTIFY_DONE;
+ }
+@@ -90,6 +121,8 @@ static int ath79_reset_probe(struct platform_device *pdev)
+ 	if (!ath79_reset)
+ 		return -ENOMEM;
+ 
++	ath79_reset->pdev = pdev;
++
+ 	ath79_reset->base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(ath79_reset->base))
+ 		return PTR_ERR(ath79_reset->base);
+diff --git a/drivers/watchdog/Kconfig b/drivers/watchdog/Kconfig
+index eaad127cd490..a0bb1d63a0c5 100644
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -1827,6 +1827,7 @@ config ATH79_WDT
+ 	tristate "Atheros AR71XX/AR724X/AR913X hardware watchdog"
+ 	depends on ATH79 || COMPILE_TEST
+ 	depends on OF
++	select WATCHDOG_CORE
+ 	help
+ 	  Hardware driver for the built-in watchdog timer on the Atheros
+ 	  AR71XX/AR724X/AR913X SoCs.
+diff --git a/drivers/watchdog/ath79_wdt.c b/drivers/watchdog/ath79_wdt.c
+index 3c04fcd96beb..697c25cd9973 100644
+--- a/drivers/watchdog/ath79_wdt.c
++++ b/drivers/watchdog/ath79_wdt.c
+@@ -13,25 +13,18 @@
+  *	Copyright (C) 2000 Oleg Drokin <green@crimea.edu>
+  */
+ 
+-#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+-
+ #include <linux/bitops.h>
++#include <linux/clk.h>
+ #include <linux/delay.h>
+-#include <linux/errno.h>
+-#include <linux/fs.h>
++#include <linux/err.h>
+ #include <linux/io.h>
+-#include <linux/kernel.h>
+-#include <linux/miscdevice.h>
++#include <linux/math64.h>
++#include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/moduleparam.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+-#include <linux/types.h>
+ #include <linux/watchdog.h>
+-#include <linux/clk.h>
+-#include <linux/err.h>
+-#include <linux/of.h>
+-#include <linux/of_platform.h>
+-#include <linux/uaccess.h>
+ #include <linux/stringify.h>
+ 
+ #define DRIVER_NAME	"ath79-wdt"
+@@ -53,42 +46,45 @@ module_param(nowayout, bool, 0);
+ MODULE_PARM_DESC(nowayout, "Watchdog cannot be stopped once started "
+ 			   "(default=" __stringify(WATCHDOG_NOWAYOUT) ")");
+ 
+-static int timeout = WDT_TIMEOUT;
+-module_param(timeout, int, 0);
++static unsigned int timeout;
++module_param(timeout, uint, 0);
+ MODULE_PARM_DESC(timeout, "Watchdog timeout in seconds "
+ 			  "(default=" __stringify(WDT_TIMEOUT) "s)");
+ 
+-static unsigned long wdt_flags;
+-
+-#define WDT_FLAGS_BUSY		0
+-#define WDT_FLAGS_EXPECT_CLOSE	1
+-
+-static struct clk *wdt_clk;
+-static unsigned long wdt_freq;
+-static int boot_status;
+-static int max_timeout;
+-static void __iomem *wdt_base;
++struct ath79_wdt {
++	struct watchdog_device wdd;
++	void __iomem *base;
++	unsigned long freq;
++};
+ 
+-static inline void ath79_wdt_wr(unsigned reg, u32 val)
++static inline void ath79_wdt_wr(struct ath79_wdt *wdt, unsigned int reg,
++				u32 val)
+ {
+-	iowrite32(val, wdt_base + reg);
++	iowrite32(val, wdt->base + reg);
+ }
+ 
+-static inline u32 ath79_wdt_rr(unsigned reg)
++static inline u32 ath79_wdt_rr(struct ath79_wdt *wdt, unsigned int reg)
+ {
+-	return ioread32(wdt_base + reg);
++	return ioread32(wdt->base + reg);
+ }
+ 
+-static inline void ath79_wdt_keepalive(void)
++static int ath79_wdt_ping(struct watchdog_device *wdd)
+ {
+-	ath79_wdt_wr(WDOG_REG_TIMER, wdt_freq * timeout);
++	struct ath79_wdt *wdt = watchdog_get_drvdata(wdd);
++	unsigned int ms = min(wdd->timeout * 1000, wdd->max_hw_heartbeat_ms);
++
++	ath79_wdt_wr(wdt, WDOG_REG_TIMER, div_u64((u64)wdt->freq * ms, 1000));
+ 	/* flush write */
+-	ath79_wdt_rr(WDOG_REG_TIMER);
++	ath79_wdt_rr(wdt, WDOG_REG_TIMER);
++
++	return 0;
+ }
+ 
+-static inline void ath79_wdt_enable(void)
++static int ath79_wdt_start(struct watchdog_device *wdd)
+ {
+-	ath79_wdt_keepalive();
++	struct ath79_wdt *wdt = watchdog_get_drvdata(wdd);
++
++	ath79_wdt_ping(wdd);
+ 
+ 	/*
+ 	 * Updating the TIMER register requires a few microseconds
+@@ -98,202 +94,80 @@ static inline void ath79_wdt_enable(void)
+ 	 */
+ 	udelay(2);
+ 
+-	ath79_wdt_wr(WDOG_REG_CTRL, WDOG_CTRL_ACTION_FCR);
+-	/* flush write */
+-	ath79_wdt_rr(WDOG_REG_CTRL);
+-}
+-
+-static inline void ath79_wdt_disable(void)
+-{
+-	ath79_wdt_wr(WDOG_REG_CTRL, WDOG_CTRL_ACTION_NONE);
++	ath79_wdt_wr(wdt, WDOG_REG_CTRL, WDOG_CTRL_ACTION_FCR);
+ 	/* flush write */
+-	ath79_wdt_rr(WDOG_REG_CTRL);
+-}
+-
+-static int ath79_wdt_set_timeout(int val)
+-{
+-	if (val < 1 || val > max_timeout)
+-		return -EINVAL;
+-
+-	timeout = val;
+-	ath79_wdt_keepalive();
++	ath79_wdt_rr(wdt, WDOG_REG_CTRL);
+ 
+ 	return 0;
+ }
+ 
+-static int ath79_wdt_open(struct inode *inode, struct file *file)
++static int ath79_wdt_stop(struct watchdog_device *wdd)
+ {
+-	if (test_and_set_bit(WDT_FLAGS_BUSY, &wdt_flags))
+-		return -EBUSY;
+-
+-	clear_bit(WDT_FLAGS_EXPECT_CLOSE, &wdt_flags);
+-	ath79_wdt_enable();
++	struct ath79_wdt *wdt = watchdog_get_drvdata(wdd);
+ 
+-	return stream_open(inode, file);
+-}
+-
+-static int ath79_wdt_release(struct inode *inode, struct file *file)
+-{
+-	if (test_bit(WDT_FLAGS_EXPECT_CLOSE, &wdt_flags))
+-		ath79_wdt_disable();
+-	else {
+-		pr_crit("device closed unexpectedly, watchdog timer will not stop!\n");
+-		ath79_wdt_keepalive();
+-	}
+-
+-	clear_bit(WDT_FLAGS_BUSY, &wdt_flags);
+-	clear_bit(WDT_FLAGS_EXPECT_CLOSE, &wdt_flags);
++	ath79_wdt_wr(wdt, WDOG_REG_CTRL, WDOG_CTRL_ACTION_NONE);
++	/* flush write */
++	ath79_wdt_rr(wdt, WDOG_REG_CTRL);
+ 
+ 	return 0;
+ }
+ 
+-static ssize_t ath79_wdt_write(struct file *file, const char *data,
+-				size_t len, loff_t *ppos)
+-{
+-	if (len) {
+-		if (!nowayout) {
+-			size_t i;
+-
+-			clear_bit(WDT_FLAGS_EXPECT_CLOSE, &wdt_flags);
+-
+-			for (i = 0; i != len; i++) {
+-				char c;
+-
+-				if (get_user(c, data + i))
+-					return -EFAULT;
+-
+-				if (c == 'V')
+-					set_bit(WDT_FLAGS_EXPECT_CLOSE,
+-						&wdt_flags);
+-			}
+-		}
+-
+-		ath79_wdt_keepalive();
+-	}
+-
+-	return len;
+-}
+-
+ static const struct watchdog_info ath79_wdt_info = {
+ 	.options		= WDIOF_SETTIMEOUT | WDIOF_KEEPALIVEPING |
+ 				  WDIOF_MAGICCLOSE | WDIOF_CARDRESET,
+-	.firmware_version	= 0,
+ 	.identity		= "ATH79 watchdog",
+ };
+ 
+-static long ath79_wdt_ioctl(struct file *file, unsigned int cmd,
+-			    unsigned long arg)
+-{
+-	void __user *argp = (void __user *)arg;
+-	int __user *p = argp;
+-	int err;
+-	int t;
+-
+-	switch (cmd) {
+-	case WDIOC_GETSUPPORT:
+-		err = copy_to_user(argp, &ath79_wdt_info,
+-				   sizeof(ath79_wdt_info)) ? -EFAULT : 0;
+-		break;
+-
+-	case WDIOC_GETSTATUS:
+-		err = put_user(0, p);
+-		break;
+-
+-	case WDIOC_GETBOOTSTATUS:
+-		err = put_user(boot_status, p);
+-		break;
+-
+-	case WDIOC_KEEPALIVE:
+-		ath79_wdt_keepalive();
+-		err = 0;
+-		break;
+-
+-	case WDIOC_SETTIMEOUT:
+-		err = get_user(t, p);
+-		if (err)
+-			break;
+-
+-		err = ath79_wdt_set_timeout(t);
+-		if (err)
+-			break;
+-		fallthrough;
+-
+-	case WDIOC_GETTIMEOUT:
+-		err = put_user(timeout, p);
+-		break;
+-
+-	default:
+-		err = -ENOTTY;
+-		break;
+-	}
+-
+-	return err;
+-}
+-
+-static const struct file_operations ath79_wdt_fops = {
++static const struct watchdog_ops ath79_wdt_ops = {
+ 	.owner		= THIS_MODULE,
+-	.write		= ath79_wdt_write,
+-	.unlocked_ioctl	= ath79_wdt_ioctl,
+-	.compat_ioctl	= compat_ptr_ioctl,
+-	.open		= ath79_wdt_open,
+-	.release	= ath79_wdt_release,
+-};
+-
+-static struct miscdevice ath79_wdt_miscdev = {
+-	.minor = WATCHDOG_MINOR,
+-	.name = "watchdog",
+-	.fops = &ath79_wdt_fops,
++	.start		= ath79_wdt_start,
++	.stop		= ath79_wdt_stop,
++	.ping		= ath79_wdt_ping,
+ };
+ 
+ static int ath79_wdt_probe(struct platform_device *pdev)
+ {
++	struct device *dev = &pdev->dev;
++	struct ath79_wdt *wdt;
++	struct clk *clk;
+ 	u32 ctrl;
+-	int err;
+ 
+-	if (wdt_base)
+-		return -EBUSY;
++	wdt = devm_kzalloc(dev, sizeof(*wdt), GFP_KERNEL);
++	if (!wdt)
++		return -ENOMEM;
+ 
+-	wdt_base = devm_platform_ioremap_resource(pdev, 0);
+-	if (IS_ERR(wdt_base))
+-		return PTR_ERR(wdt_base);
++	wdt->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(wdt->base))
++		return PTR_ERR(wdt->base);
+ 
+-	wdt_clk = devm_clk_get_enabled(&pdev->dev, "wdt");
+-	if (IS_ERR(wdt_clk))
+-		return PTR_ERR(wdt_clk);
++	clk = devm_clk_get_enabled(dev, "wdt");
++	if (IS_ERR(clk))
++		return PTR_ERR(clk);
+ 
+-	wdt_freq = clk_get_rate(wdt_clk);
+-	if (!wdt_freq)
++	wdt->freq = clk_get_rate(clk);
++	if (!wdt->freq)
+ 		return -EINVAL;
+ 
+-	max_timeout = (0xfffffffful / wdt_freq);
+-	if (timeout < 1 || timeout > max_timeout) {
+-		timeout = max_timeout;
+-		dev_info(&pdev->dev,
+-			"timeout value must be 0 < timeout < %d, using %d\n",
+-			max_timeout, timeout);
+-	}
++	wdt->wdd.info = &ath79_wdt_info;
++	wdt->wdd.ops = &ath79_wdt_ops;
++	wdt->wdd.parent = dev;
++	wdt->wdd.min_timeout = 1;
++	wdt->wdd.max_hw_heartbeat_ms = div_u64(U32_MAX * 1000ULL, wdt->freq);
++	wdt->wdd.timeout = WDT_TIMEOUT;
+ 
+-	ctrl = ath79_wdt_rr(WDOG_REG_CTRL);
+-	boot_status = (ctrl & WDOG_CTRL_LAST_RESET) ? WDIOF_CARDRESET : 0;
++	watchdog_set_drvdata(&wdt->wdd, wdt);
++	watchdog_init_timeout(&wdt->wdd, timeout, dev);
++	watchdog_set_nowayout(&wdt->wdd, nowayout);
++	watchdog_stop_on_reboot(&wdt->wdd);
+ 
+-	err = misc_register(&ath79_wdt_miscdev);
+-	if (err) {
+-		dev_err(&pdev->dev,
+-			"unable to register misc device, err=%d\n", err);
+-		return err;
+-	}
++	ctrl = ath79_wdt_rr(wdt, WDOG_REG_CTRL);
++	if (ctrl & WDOG_CTRL_LAST_RESET)
++		wdt->wdd.bootstatus = WDIOF_CARDRESET;
+ 
+-	return 0;
+-}
+-
+-static void ath79_wdt_remove(struct platform_device *pdev)
+-{
+-	misc_deregister(&ath79_wdt_miscdev);
+-}
++	if ((ctrl & WDOG_CTRL_ACTION_MASK) == WDOG_CTRL_ACTION_FCR)
++		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
+ 
+-static void ath79_wdt_shutdown(struct platform_device *pdev)
+-{
+-	ath79_wdt_disable();
++	return devm_watchdog_register_device(dev, &wdt->wdd);
+ }
+ 
+ static const struct of_device_id ath79_wdt_match[] = {
+@@ -304,8 +178,6 @@ MODULE_DEVICE_TABLE(of, ath79_wdt_match);
+ 
+ static struct platform_driver ath79_wdt_driver = {
+ 	.probe		= ath79_wdt_probe,
+-	.remove		= ath79_wdt_remove,
+-	.shutdown	= ath79_wdt_shutdown,
+ 	.driver		= {
+ 		.name	= DRIVER_NAME,
+ 		.of_match_table = ath79_wdt_match,
+-- 
+2.56.1
+

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Workstation side: receive raw pcap streams from `refbox capture`; one file per connection.
+# Usage: collect [port] [outdir]   (run it as a service)
+# fork = several boards/captures at once and a dead (half-open) connection never blocks the listener;
+# keepalive reaps connections whose peer lost power.
+port=${1:-9999}; out=${2:-./captures}; mkdir -p "$out"
+echo "listening on :$port -> $out"
+exec socat -u "TCP-LISTEN:$port,reuseaddr,fork,so-keepalive=1,keepidle=20,keepintvl=5,keepcnt=3" \
+	"SYSTEM:f=\"$out/\$(date -u +%Y%m%dT%H%M%S)Z.pcap\"; exec cat > \"\$f\""

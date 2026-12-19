@@ -1,0 +1,24 @@
+From 9c7f5cec4f626ebffac588c490e0ef8b6d64f88b Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 09:00:40 +0000
+Subject: [PATCH 23/41] bringup:
+ 364-dt-bindings-clock-ath79-drop-ATH79_CLK_END.patch
+
+---
+ include/dt-bindings/clock/ath79-clk.h | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/include/dt-bindings/clock/ath79-clk.h b/include/dt-bindings/clock/ath79-clk.h
+index eec8f399b9e6..27e31452544d 100644
+--- a/include/dt-bindings/clock/ath79-clk.h
++++ b/include/dt-bindings/clock/ath79-clk.h
+@@ -12,6 +12,4 @@
+ #define ATH79_CLK_REF		3
+ #define ATH79_CLK_MDIO		4
+ 
+-#define ATH79_CLK_END		5
+-
+ #endif /* __DT_BINDINGS_ATH79_CLK_H */
+-- 
+2.56.1
+

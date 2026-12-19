@@ -1,0 +1,36 @@
+# FreeRADIUS client definitions for the refbox EAP bench (rendered copy lives in
+# run/raddb/clients.conf; the secret comes from run/secret at render time).
+#
+# The board's NAS interface is the wired 192.168.3.0/24 link. RADIUS packets
+# leave from 192.168.3.240 irrespective of which AP VAP they describe.
+client refbox-tetra {
+	ipaddr = 192.168.3.240
+	netmask = 32
+	secret = @SECRET@
+	shortname = tetra
+	nas_type = other
+	# BlastRADIUS hardening. hostapd/wpad adds Message-Authenticator to all
+	# EAP requests; uncomment on FreeRADIUS >= 3.2, or on 3.0.x builds that
+	# backported the keyword. If the server refuses to start with
+	# "Unknown keyword require_message_authenticator", leave it commented and
+	# record that fact in the run notes - do not silently run without it.
+	# require_message_authenticator = yes
+}
+
+# eapol_test on this workstation talks to 127.0.0.1 by default (-a 127.0.0.1).
+client localhost {
+	ipaddr = 127.0.0.1
+	netmask = 32
+	secret = @SECRET@
+	shortname = localhost
+	nas_type = other
+}
+
+# eapol_test pointed at the LAN address instead (-a 192.168.3.44).
+client workstation {
+	ipaddr = 192.168.3.44
+	netmask = 32
+	secret = @SECRET@
+	shortname = workstation
+	nas_type = other
+}

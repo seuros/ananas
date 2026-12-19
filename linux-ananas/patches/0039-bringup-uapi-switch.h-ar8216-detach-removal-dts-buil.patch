@@ -1,0 +1,821 @@
+From f07a5a41e1749546cad6ada280fe5e5deaaba75a Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 12:40:11 +0000
+Subject: [PATCH 39/41] bringup: uapi switch.h, ar8216 detach removal, dts,
+ build script
+
+---
+ arch/mips/boot/dts/qca/ar9344.dtsi            |  46 +++
+ .../dts/qca/ar9344_hak5_pineapple-tetra.dts   | 214 +++++++++++++
+ arch/mips/boot/dts/qca/ar934x.dtsi            | 295 ++++++++++++++++++
+ arch/mips/boot/dts/qca/ath79.dtsi             |  95 ++++++
+ include/uapi/linux/switch.h                   | 119 +++++++
+ 5 files changed, 769 insertions(+)
+ create mode 100644 arch/mips/boot/dts/qca/ar9344.dtsi
+ create mode 100644 arch/mips/boot/dts/qca/ar9344_hak5_pineapple-tetra.dts
+ create mode 100644 arch/mips/boot/dts/qca/ar934x.dtsi
+ create mode 100644 arch/mips/boot/dts/qca/ath79.dtsi
+ create mode 100644 include/uapi/linux/switch.h
+
+diff --git a/arch/mips/boot/dts/qca/ar9344.dtsi b/arch/mips/boot/dts/qca/ar9344.dtsi
+new file mode 100644
+index 000000000000..dc4a9b6eb5f1
+--- /dev/null
++++ b/arch/mips/boot/dts/qca/ar9344.dtsi
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++
++#include "ar934x.dtsi"
++
++/ {
++	compatible = "qca,ar9344";
++};
++
++&cpuintc {
++	/* the WMAC and the PCIe root complex share interrupt 2 */
++	qca,ddr-wb-channel-interrupts = <2>, <2>, <3>, <4>, <5>;
++	qca,ddr-wb-channels = <&ddr_ctrl 4>, <&ddr_ctrl 3>,
++			<&ddr_ctrl 2>, <&ddr_ctrl 0>,
++			<&ddr_ctrl 1>;
++};
++
++&ahb {
++	pcie: pcie@180c0000 {
++		compatible = "qcom,ar9340-pci", "qcom,ar7240-pci";
++		#address-cells = <3>;
++		#size-cells = <2>;
++		reg = <0x180c0000 0x1000>, /* CRP */
++				<0x180f0000 0x100>, /* CTRL */
++				<0x14000000 0x1000>; /* CFG */
++		reg-names = "crp_base", "ctrl_base", "cfg_base";
++		ranges = <0x2000000 0 0x10000000 0x10000000 0 0x04000000>; /* pci memory */
++		interrupt-parent = <&cpuintc>;
++		interrupts = <2>;
++
++		device_type = "pci";
++
++		clocks = <&pll ATH79_CLK_PCIE>;
++		resets = <&rst 6>, <&rst 7>;
++		reset-names = "hc", "phy";
++
++		interrupt-controller;
++		#interrupt-cells = <1>;
++
++		status = "disabled";
++	};
++};
++
++&wmac {
++	interrupt-parent = <&cpuintc>;
++	interrupts = <2>;
++};
+diff --git a/arch/mips/boot/dts/qca/ar9344_hak5_pineapple-tetra.dts b/arch/mips/boot/dts/qca/ar9344_hak5_pineapple-tetra.dts
+new file mode 100644
+index 000000000000..e4d006dad048
+--- /dev/null
++++ b/arch/mips/boot/dts/qca/ar9344_hak5_pineapple-tetra.dts
+@@ -0,0 +1,214 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++
++#include "ar9344.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++
++/ {
++	model = "Hak5 WiFi Pineapple TETRA";
++	compatible = "hak5,pineapple-tetra", "qca,ar9344";
++
++	chosen {
++		bootargs = "console=ttyS0,115200 ubi.mtd=ubi root=/dev/ubiblock0_1 rootfstype=squashfs ro rootwait";
++	};
++
++	aliases {
++		label-mac-device = &eth0;
++		led-boot = &led_status;
++		led-failsafe = &led_status;
++		led-running = &led_status;
++		led-upgrade = &led_status;
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led_ar9580: led-ar9580 {
++			label = "red:ar9580";
++			gpios = <&gpio 2 GPIO_ACTIVE_LOW>;
++		};
++
++		led_status: led-status {
++			function = LED_FUNCTION_STATUS;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&gpio 14 GPIO_ACTIVE_LOW>;
++		};
++
++		led_wan: led-wan {
++			function = LED_FUNCTION_WAN;
++			color = <LED_COLOR_ID_YELLOW>;
++			gpios = <&gpio 19 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	keys {
++		compatible = "gpio-keys";
++
++		reset {
++			label = "reset";
++			linux,code = <KEY_RESTART>;
++			gpios = <&gpio 17 GPIO_ACTIVE_LOW>;
++			debounce-interval = <60>;
++		};
++	};
++
++	reg_usb_vbus: reg-usb-vbus {
++		compatible = "regulator-fixed";
++		regulator-name = "usb_vbus";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpios = <&gpio 13 GPIO_ACTIVE_HIGH>;
++		startup-delay-us = <100000>;
++		enable-active-high;
++		regulator-always-on;
++	};
++};
++
++&ref {
++	clock-frequency = <40000000>;
++};
++
++&spi {
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-max-frequency = <25000000>;
++
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				label = "u-boot";
++				reg = <0x000000 0x0a0000>;
++				read-only;
++			};
++
++			partition@a0000 {
++				label = "u-boot-env";
++				reg = <0x0a0000 0x010000>;
++			};
++
++			art: partition@b0000 {
++				label = "art";
++				reg = <0x0b0000 0x050000>;
++				read-only;
++
++				nvmem-layout {
++					compatible = "fixed-layout";
++					#address-cells = <1>;
++					#size-cells = <1>;
++
++					macaddr_art_0: macaddr@0 {
++						compatible = "mac-base";
++						reg = <0x0 0x6>;
++						#nvmem-cell-cells = <1>;
++					};
++
++					macaddr_art_6: macaddr@6 {
++						reg = <0x6 0x6>;
++					};
++
++					cal_art_1000: calibration@1000 {
++						reg = <0x1000 0x440>;
++					};
++
++					cal_art_5000: calibration@5000 {
++						reg = <0x5000 0x844>;
++					};
++				};
++			};
++		};
++	};
++};
++
++&nand {
++	status = "okay";
++	qca,nand-swap-dma;
++
++	partitions {
++		compatible = "fixed-partitions";
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		partition@0 {
++			label = "ubi";
++			reg = <0x0 0x80000000>;
++		};
++	};
++};
++
++&eth0 {
++	status = "okay";
++
++	phy-handle = <&swphy4>;
++	phy-mode = "mii";
++
++	nvmem-cells = <&macaddr_art_0 0>;
++	nvmem-cell-names = "mac-address";
++};
++
++&eth1 {
++	status = "okay";
++
++	nvmem-cells = <&macaddr_art_6>;
++	nvmem-cell-names = "mac-address";
++
++	gmac-config {
++		device = <&gmac>;
++		switch-phy-swap = <0>;
++		switch-only-mode = <1>;
++	};
++};
++
++&wmac {
++	status = "okay";
++
++	/*
++	 * The AR9340 SoC WMAC is 2.4 GHz only, but the TETRA ART caldata
++	 * sets AR5416_OPFLAGS_11A, making ath9k register a phantom 5 GHz
++	 * band on phy0. Pin it to 2.4 GHz so wifi auto-detect picks 2g.
++	 * (5 GHz is the separate AR9580 PCIe radio on phy1.)
++	 */
++	qca,disable-5ghz;
++
++	nvmem-cells = <&macaddr_art_0 2>, <&cal_art_1000>;
++	nvmem-cell-names = "mac-address", "calibration";
++};
++
++&pcie {
++	status = "okay";
++
++	wifi@0,0 {
++		compatible = "pci168c,0033"; /* Atheros AR9580 */
++		reg = <0x0000 0 0 0 0>;
++		nvmem-cells = <&cal_art_5000>;
++		nvmem-cell-names = "calibration";
++	};
++};
++
++&uart {
++	status = "okay";
++};
++
++&usb {
++	/* The AR9344 USB core is a big-endian ChipIdea controller. */
++	compatible = "qca,ar9340-usb", "chipidea,usb2";
++	dr_mode = "host";
++	phy_type = "utmi_wide";
++	phy-names = "usb-phy";
++	vbus-supply = <&reg_usb_vbus>;
++	big-endian;
++	/delete-property/ caps-offset;
++	/delete-property/ has-transaction-translator;
++	status = "okay";
++};
++
++&usb_phy {
++	status = "okay";
++};
+diff --git a/arch/mips/boot/dts/qca/ar934x.dtsi b/arch/mips/boot/dts/qca/ar934x.dtsi
+new file mode 100644
+index 000000000000..011faa4734d2
+--- /dev/null
++++ b/arch/mips/boot/dts/qca/ar934x.dtsi
+@@ -0,0 +1,295 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++
++#include "ath79.dtsi"
++
++/ {
++	compatible = "qca,ar9340";
++
++	#address-cells = <1>;
++	#size-cells = <1>;
++
++	aliases {
++		serial0 = &uart;
++	};
++
++	chosen {
++		bootargs = "console=ttyS0,115200";
++	};
++
++	cpus {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		cpu@0 {
++			device_type = "cpu";
++			compatible = "mips,mips74Kc";
++			clocks = <&pll ATH79_CLK_CPU>;
++			reg = <0>;
++		};
++	};
++
++	clocks {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		ref: ref {
++			#clock-cells = <0>;
++			compatible = "fixed-clock";
++			clock-output-names = "ref";
++		};
++	};
++
++	ahb: ahb {
++		compatible = "simple-bus";
++		ranges;
++
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		apb: apb {
++			compatible = "simple-bus";
++			ranges;
++
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			ddr_ctrl: memory-controller@18000000 {
++				compatible = "qca,ar9340-ddr-controller",
++						"qca,ar7240-ddr-controller";
++				reg = <0x18000000 0x12c>;
++
++				#qca,ddr-wb-channel-cells = <1>;
++			};
++
++			uart: uart@18020000 {
++				compatible = "ns16550a";
++				reg = <0x18020000 0x2c>;
++
++				interrupts = <3>;
++
++				clocks = <&pll ATH79_CLK_REF>;
++				clock-names = "uart";
++
++				reg-io-width = <4>;
++				reg-shift = <2>;
++				no-loopback-test;
++			};
++
++			gpio: gpio@18040000 {
++				compatible = "qca,ar9340-gpio";
++				reg = <0x18040000 0x28>;
++
++				interrupts = <2>;
++				ngpios = <23>;
++
++				gpio-controller;
++				#gpio-cells = <2>;
++
++				interrupt-controller;
++				#interrupt-cells = <2>;
++			};
++
++			pinmux: pinmux@1804002c {
++				compatible = "pinctrl-single";
++
++				reg = <0x1804002c 0x44>;
++
++				#size-cells = <0>;
++
++				pinctrl-single,bit-per-mux;
++				pinctrl-single,register-width = <32>;
++				pinctrl-single,function-mask = <0x1>;
++				#pinctrl-cells = <2>;
++
++				jtag_disable_pins: pinmux_jtag_disable_pins {
++					pinctrl-single,bits = <0x40 0x2 0x2>;
++				};
++			};
++
++			pll: pll-controller@18050000 {
++				compatible = "qca,ar9340-pll", "syscon";
++				reg = <0x18050000 0x4c>;
++
++				#clock-cells = <1>;
++				clocks = <&ref>;
++				clock-names = "ref";
++				clock-output-names = "cpu", "ddr", "ahb";
++			};
++
++			wdt: wdt@18060008 {
++				compatible = "qca,ar9340-wdt", "qca,ar7130-wdt";
++				reg = <0x18060008 0x8>;
++
++				interrupts = <4>;
++
++				clocks = <&pll ATH79_CLK_REF>;
++				clock-names = "wdt";
++			};
++
++			rst: reset-controller@1806001c {
++				compatible = "qca,ar9340-reset", "qca,ar7100-reset";
++				reg = <0x1806001c 0x4>;
++
++				#reset-cells = <1>;
++			};
++
++			hs_uart: uart@18500000 {
++				compatible = "qca,ar9330-uart";
++				reg = <0x18500000 0x14>;
++
++				interrupts = <6>;
++				interrupt-parent = <&miscintc>;
++
++				clocks = <&pll ATH79_CLK_UART1>;
++				clock-names = "uart";
++
++				status = "disabled";
++			};
++		};
++
++		gmac: gmac@18070000 {
++			compatible = "qca,ar9340-gmac";
++			reg = <0x18070000 0x14>;
++		};
++
++		wmac: wmac@18100000 {
++			compatible = "qca,ar9340-wifi";
++			reg = <0x18100000 0x20000>;
++
++			clocks = <&pll ATH79_CLK_REF>;
++			resets = <&rst 27>; /* RTC domain */
++
++			status = "disabled";
++		};
++
++		usb: usb@1b000000 {
++			compatible = "generic-ehci";
++			reg = <0x1b000000 0x1d8>;
++
++			interrupts = <3>;
++			resets = <&rst 5>;
++
++			has-transaction-translator;
++			caps-offset = <0x100>;
++
++			phy-names = "usb";
++			phys = <&usb_phy>;
++
++			status = "disabled";
++
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			hub_port: port@1 {
++				reg = <1>;
++				#trigger-source-cells = <0>;
++			};
++		};
++
++		nand: nand@1b000200 {
++			compatible = "qca,ar934x-nand";
++			reg = <0x1b000200 0xb8>;
++
++			interrupts = <21>;
++			interrupt-parent = <&miscintc>;
++
++			resets = <&rst 14>;
++			reset-names = "nand";
++
++			nand-ecc-mode = "hw";
++
++			status = "disabled";
++		};
++
++		spi: spi@1f000000 {
++			compatible = "qca,ar934x-spi";
++			reg = <0x1f000000 0x1c>;
++
++			clocks = <&pll ATH79_CLK_AHB>;
++
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			status = "disabled";
++		};
++	};
++
++	usb_phy: usb-phy {
++		compatible = "qca,ar9340-usb-phy", "qca,ar7200-usb-phy";
++
++		reset-names = "phy-analog", "phy", "suspend-override";
++		resets = <&rst 11>, <&rst 4>, <&rst 3>;
++
++		#phy-cells = <0>;
++
++		status = "disabled";
++	};
++};
++
++&mdio0 {
++	compatible = "qca,ar9340-mdio";
++};
++
++&eth0 {
++	compatible = "qca,ar9340-eth", "syscon";
++
++	pll-data = <0x16000000 0x00000101 0x00001616>;
++	pll-reg = <0x4 0x2c 17>;
++	pll-handle = <&pll>;
++	resets = <&rst 9>, <&rst 22>;
++	reset-names = "mac", "mdio";
++	clocks = <&pll ATH79_CLK_AHB>, <&pll ATH79_CLK_AHB>;
++	clock-names = "eth", "mdio";
++};
++
++&mdio1 {
++	status = "okay";
++
++	compatible = "qca,ar9340-mdio";
++	resets = <&rst 23>;
++	reset-names = "mdio";
++	builtin-switch;
++
++	builtin_switch: switch0@1f {
++		compatible = "qca,ar8229";
++
++		reg = <0x1f>;
++		resets = <&rst 8>;
++		reset-names = "switch";
++		phy-mode = "gmii";
++		qca,mib-poll-interval = <500>;
++		qca,phy4-mii-enable;
++
++		mdio-bus {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			swphy0: ethernet-phy@0 {
++				reg = <0>;
++				phy-mode = "mii";
++			};
++
++			swphy4: ethernet-phy@4 {
++				reg = <4>;
++				phy-mode = "mii";
++			};
++		};
++	};
++};
++
++&eth1 {
++	compatible = "qca,ar9340-eth", "syscon";
++
++	resets = <&rst 13>;
++	reset-names = "mac";
++	clocks = <&pll ATH79_CLK_AHB>, <&pll ATH79_CLK_AHB>;
++	clock-names = "eth", "mdio";
++	phy-mode = "gmii";
++	builtin-switch;
++
++	fixed-link {
++		speed = <1000>;
++		full-duplex;
++	};
++};
+diff --git a/arch/mips/boot/dts/qca/ath79.dtsi b/arch/mips/boot/dts/qca/ath79.dtsi
+new file mode 100644
+index 000000000000..8849d729ac7d
+--- /dev/null
++++ b/arch/mips/boot/dts/qca/ath79.dtsi
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/dts-v1/;
++
++#include <dt-bindings/clock/ath79-clk.h>
++
++/ {
++	#address-cells = <1>;
++	#size-cells = <1>;
++
++	cpuintc: interrupt-controller {
++		compatible = "qca,ar7100-cpu-intc";
++
++		interrupt-controller;
++		#interrupt-cells = <1>;
++	};
++
++	ahb {
++		compatible = "simple-bus";
++		ranges;
++
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		interrupt-parent = <&cpuintc>;
++
++		apb {
++			compatible = "simple-bus";
++			ranges;
++
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			interrupt-parent = <&miscintc>;
++
++			miscintc: interrupt-controller@18060010 {
++				compatible = "qca,ar7240-misc-intc";
++				reg = <0x18060010 0x4>;
++
++				interrupt-parent = <&cpuintc>;
++				interrupts = <6>;
++
++				interrupt-controller;
++				#interrupt-cells = <1>;
++			};
++		};
++
++		eth0: eth@19000000 {
++			status = "disabled";
++
++			compatible = "qca,ath79-eth", "syscon";
++			reg = <0x19000000 0x200>;
++
++			interrupts = <4>;
++			phy-mode = "mii";
++			syscon-no-reset;
++
++			mdio0: mdio {
++				status = "disabled";
++
++				compatible = "qca,ath79-mdio";
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				regmap = <&eth0>;
++
++				clocks = <&pll ATH79_CLK_MDIO>;
++				clock-names = "ref";
++			};
++		};
++
++		eth1: eth@1a000000 {
++			status = "disabled";
++
++			compatible = "qca,ath79-eth", "syscon";
++			reg = <0x1a000000 0x200>;
++
++			interrupts = <5>;
++			phy-mode = "mii";
++			syscon-no-reset;
++
++			mdio1: mdio {
++				status = "disabled";
++
++				compatible = "qca,ath79-mdio";
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				regmap = <&eth1>;
++
++				clocks = <&pll ATH79_CLK_MDIO>;
++				clock-names = "ref";
++			};
++		};
++	};
++};
+diff --git a/include/uapi/linux/switch.h b/include/uapi/linux/switch.h
+new file mode 100644
+index 000000000000..ea449653fafa
+--- /dev/null
++++ b/include/uapi/linux/switch.h
+@@ -0,0 +1,119 @@
++/*
++ * switch.h: Switch configuration API
++ *
++ * Copyright (C) 2008 Felix Fietkau <nbd@nbd.name>
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 2
++ * of the License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ */
++
++#ifndef _UAPI_LINUX_SWITCH_H
++#define _UAPI_LINUX_SWITCH_H
++
++#include <linux/types.h>
++#include <linux/netdevice.h>
++#include <linux/netlink.h>
++#include <linux/genetlink.h>
++#ifndef __KERNEL__
++#include <netlink/netlink.h>
++#include <netlink/genl/genl.h>
++#include <netlink/genl/ctrl.h>
++#endif
++
++/* main attributes */
++enum {
++	SWITCH_ATTR_UNSPEC,
++	/* global */
++	SWITCH_ATTR_TYPE,
++	/* device */
++	SWITCH_ATTR_ID,
++	SWITCH_ATTR_DEV_NAME,
++	SWITCH_ATTR_ALIAS,
++	SWITCH_ATTR_NAME,
++	SWITCH_ATTR_VLANS,
++	SWITCH_ATTR_PORTS,
++	SWITCH_ATTR_PORTMAP,
++	SWITCH_ATTR_CPU_PORT,
++	/* attributes */
++	SWITCH_ATTR_OP_ID,
++	SWITCH_ATTR_OP_TYPE,
++	SWITCH_ATTR_OP_NAME,
++	SWITCH_ATTR_OP_PORT,
++	SWITCH_ATTR_OP_VLAN,
++	SWITCH_ATTR_OP_VALUE_INT,
++	SWITCH_ATTR_OP_VALUE_STR,
++	SWITCH_ATTR_OP_VALUE_PORTS,
++	SWITCH_ATTR_OP_VALUE_LINK,
++	SWITCH_ATTR_OP_DESCRIPTION,
++	/* port lists */
++	SWITCH_ATTR_PORT,
++	SWITCH_ATTR_MAX
++};
++
++enum {
++	/* port map */
++	SWITCH_PORTMAP_PORTS,
++	SWITCH_PORTMAP_SEGMENT,
++	SWITCH_PORTMAP_VIRT,
++	SWITCH_PORTMAP_MAX
++};
++
++/* commands */
++enum {
++	SWITCH_CMD_UNSPEC,
++	SWITCH_CMD_GET_SWITCH,
++	SWITCH_CMD_NEW_ATTR,
++	SWITCH_CMD_LIST_GLOBAL,
++	SWITCH_CMD_GET_GLOBAL,
++	SWITCH_CMD_SET_GLOBAL,
++	SWITCH_CMD_LIST_PORT,
++	SWITCH_CMD_GET_PORT,
++	SWITCH_CMD_SET_PORT,
++	SWITCH_CMD_LIST_VLAN,
++	SWITCH_CMD_GET_VLAN,
++	SWITCH_CMD_SET_VLAN
++};
++
++/* data types */
++enum switch_val_type {
++	SWITCH_TYPE_UNSPEC,
++	SWITCH_TYPE_INT,
++	SWITCH_TYPE_STRING,
++	SWITCH_TYPE_PORTS,
++	SWITCH_TYPE_LINK,
++	SWITCH_TYPE_NOVAL,
++};
++
++/* port nested attributes */
++enum {
++	SWITCH_PORT_UNSPEC,
++	SWITCH_PORT_ID,
++	SWITCH_PORT_FLAG_TAGGED,
++	SWITCH_PORT_ATTR_MAX
++};
++
++/* link nested attributes */
++enum {
++	SWITCH_LINK_UNSPEC,
++	SWITCH_LINK_FLAG_LINK,
++	SWITCH_LINK_FLAG_DUPLEX,
++	SWITCH_LINK_FLAG_ANEG,
++	SWITCH_LINK_FLAG_TX_FLOW,
++	SWITCH_LINK_FLAG_RX_FLOW,
++	SWITCH_LINK_SPEED,
++	SWITCH_LINK_FLAG_EEE_100BASET,
++	SWITCH_LINK_FLAG_EEE_1000BASET,
++	SWITCH_LINK_ATTR_MAX,
++};
++
++#define SWITCH_ATTR_DEFAULTS_OFFSET	0x1000
++
++
++#endif /* _UAPI_LINUX_SWITCH_H */
+-- 
+2.56.1
+

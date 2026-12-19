@@ -1,0 +1,61 @@
+From 63d0b5eea2165b29d5961d7eafe76f4d029d403d Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Thu, 10 Dec 2026 08:32:30 +0000
+Subject: [PATCH 03/41] dt-bindings: usb: ci-hdrc-usb2: add AR9340 and
+ endianness properties
+
+The USB controller in the Qualcomm Atheros AR9340 is a ChipIdea core
+that is wired up big-endian, both for registers and for DMA
+descriptors, like the other peripherals of that SoC.
+
+Add "qca,ar9340-usb", falling back to "chipidea,usb2", and the
+"big-endian", "big-endian-regs" and "big-endian-desc" properties that
+the generic EHCI binding already provides for the same purpose.
+
+Signed-off-by: Abdelkader Boudih <openwrt@seuros.com>
+---
+ .../devicetree/bindings/usb/ci-hdrc-usb2.yaml | 21 ++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/usb/ci-hdrc-usb2.yaml b/Documentation/devicetree/bindings/usb/ci-hdrc-usb2.yaml
+index 620b564914d4..cc4391582f09 100644
+--- a/Documentation/devicetree/bindings/usb/ci-hdrc-usb2.yaml
++++ b/Documentation/devicetree/bindings/usb/ci-hdrc-usb2.yaml
+@@ -32,7 +32,9 @@ properties:
+               - nvidia,tegra210-ehci
+           - const: nvidia,tegra30-ehci
+       - items:
+-          - const: xlnx,zynq-usb-2.20a
++          - enum:
++              - qca,ar9340-usb
++              - xlnx,zynq-usb-2.20a
+           - const: chipidea,usb2
+       - items:
+           - enum:
+@@ -51,6 +53,23 @@ properties:
+     minItems: 1
+     maxItems: 3
+ 
++  big-endian:
++    $ref: /schemas/types.yaml#/definitions/flag
++    description:
++      Set this flag if the controller uses big-endian registers and
++      descriptors. Equivalent to setting both big-endian-regs and
++      big-endian-desc.
++
++  big-endian-desc:
++    $ref: /schemas/types.yaml#/definitions/flag
++    description:
++      Set this flag if the controller uses big-endian descriptors.
++
++  big-endian-regs:
++    $ref: /schemas/types.yaml#/definitions/flag
++    description:
++      Set this flag if the controller uses big-endian registers.
++
+   operating-points-v2:
+     description: A phandle to the OPP table containing the performance states.
+     $ref: /schemas/types.yaml#/definitions/phandle
+-- 
+2.56.1
+

@@ -1,0 +1,39 @@
+From 85e811f08a431e3ac24c6e744639290a0ce7bbd1 Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 09:00:39 +0000
+Subject: [PATCH 17/41] bringup:
+ 341-wifi-ath9k-always-register-system-gpios.patch
+
+---
+ drivers/gpio/gpio-ath79.c | 8 --------
+ 1 file changed, 8 deletions(-)
+
+diff --git a/drivers/gpio/gpio-ath79.c b/drivers/gpio/gpio-ath79.c
+index e90c11d9e010..da9df4109958 100644
+--- a/drivers/gpio/gpio-ath79.c
++++ b/drivers/gpio/gpio-ath79.c
+@@ -214,7 +214,6 @@ static const struct of_device_id ath79_gpio_of_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, ath79_gpio_of_match);
+ 
+-#if IS_ENABLED(CONFIG_ATH9K_AHB)
+ /*
+  * This registers all of the ath79k GPIOs as descriptors to be picked
+  * directly from the ATH79K wifi driver if the two are jitted together
+@@ -254,13 +253,6 @@ static int ath79_gpio_register_wifi_descriptors(struct device *dev,
+ 
+ 	return 0;
+ }
+-#else
+-static int ath79_gpio_register_wifi_descriptors(struct device *dev,
+-						const char *label)
+-{
+-	return 0;
+-}
+-#endif
+ 
+ static int ath79_gpio_probe(struct platform_device *pdev)
+ {
+-- 
+2.56.1
+

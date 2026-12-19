@@ -1,0 +1,108 @@
+From d71a5c636874395aa3668c3b2cd80689eacd6e3e Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Thu, 10 Dec 2026 08:29:31 +0000
+Subject: [PATCH 01/41] dt-bindings: phy: qca,ar7100-usb-phy: add AR7200
+ variant
+
+The USB PHY found in the AR7200 family (AR9340 and relatives) is the
+same block as on the AR7100, with an additional reset line for the
+analog part of the PHY, which has to be pulsed together with the digital
+one.
+
+Add the "qca,ar7200-usb-phy" compatible, with "qca,ar9340-usb-phy" as
+the SoC specific one, and describe the extra "phy-analog" reset. The
+AR7100 reset description is unchanged.
+
+Signed-off-by: Abdelkader Boudih <openwrt@seuros.com>
+---
+ .../bindings/phy/qca,ar7100-usb-phy.yaml      | 54 ++++++++++++++++---
+ 1 file changed, 47 insertions(+), 7 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/phy/qca,ar7100-usb-phy.yaml b/Documentation/devicetree/bindings/phy/qca,ar7100-usb-phy.yaml
+index 029665530829..9205efae7a3e 100644
+--- a/Documentation/devicetree/bindings/phy/qca,ar7100-usb-phy.yaml
++++ b/Documentation/devicetree/bindings/phy/qca,ar7100-usb-phy.yaml
+@@ -11,22 +11,21 @@ maintainers:
+ 
+ properties:
+   compatible:
+-    items:
++    oneOf:
+       - const: qca,ar7100-usb-phy
++      - items:
++          - const: qca,ar9340-usb-phy
++          - const: qca,ar7200-usb-phy
+ 
+   reset-names:
+     description: Names of reset lines in order.
+     minItems: 1
+-    items:
+-      - const: phy
+-      - const: suspend-override
++    maxItems: 3
+ 
+   resets:
+     description: References to the reset controllers.
+     minItems: 1
+-    items:
+-      - description: Reset controller for phy
+-      - description: Reset controller for suspend-override
++    maxItems: 3
+ 
+   '#phy-cells':
+     const: 0
+@@ -37,6 +36,39 @@ required:
+   - resets
+   - '#phy-cells'
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: qca,ar7100-usb-phy
++    then:
++      properties:
++        reset-names:
++          minItems: 1
++          items:
++            - const: phy
++            - const: suspend-override
++        resets:
++          minItems: 1
++          items:
++            - description: Reset controller for phy
++            - description: Reset controller for suspend-override
++    else:
++      properties:
++        reset-names:
++          minItems: 2
++          items:
++            - const: phy-analog
++            - const: phy
++            - const: suspend-override
++        resets:
++          minItems: 2
++          items:
++            - description: Reset controller for the analog part of the phy
++            - description: Reset controller for phy
++            - description: Reset controller for suspend-override
++
+ additionalProperties: false
+ 
+ examples:
+@@ -47,3 +79,11 @@ examples:
+         resets = <&rst 4>, <&rst 3>;
+         #phy-cells = <0>;
+     };
++
++  - |
++    usb-phy {
++        compatible = "qca,ar9340-usb-phy", "qca,ar7200-usb-phy";
++        reset-names = "phy-analog", "phy", "suspend-override";
++        resets = <&rst 11>, <&rst 4>, <&rst 3>;
++        #phy-cells = <0>;
++    };
+-- 
+2.56.1
+

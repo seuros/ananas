@@ -1,0 +1,25 @@
+From 86dcc9c0ce0e21cf5fd3a15ae8b59a7fac4b8631 Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 09:00:37 +0000
+Subject: [PATCH 08/41] bringup: 100-reset-ath79-read-back-reset-register.patch
+
+---
+ drivers/reset/reset-ath79.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/reset/reset-ath79.c b/drivers/reset/reset-ath79.c
+index 2ff62820ff1c..7ecba9e38f16 100644
+--- a/drivers/reset/reset-ath79.c
++++ b/drivers/reset/reset-ath79.c
+@@ -35,6 +35,8 @@ static int ath79_reset_update(struct reset_controller_dev *rcdev,
+ 	else
+ 		val &= ~BIT(id);
+ 	writel(val, ath79_reset->base);
++	/* Flush cache */
++	readl(ath79_reset->base);
+ 	spin_unlock_irqrestore(&ath79_reset->lock, flags);
+ 
+ 	return 0;
+-- 
+2.56.1
+

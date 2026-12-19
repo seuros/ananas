@@ -1,0 +1,7 @@
+# dual-band AP + 5 GHz monitor streaming to the workstation collector
+name dual-ap-mon
+country SG
+ap wmac refbox-2g 6 psk=refbox-test-psk pmf=opt
+ap pcie refbox-5g 36 psk=refbox-test-psk pmf=opt
+mon pcie 36
+capture mon-pcie 192.168.3.44:9999

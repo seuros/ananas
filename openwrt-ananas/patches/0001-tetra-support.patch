@@ -1,0 +1,1524 @@
+diff --git a/package/base-files/files/lib/upgrade/nand.sh b/package/base-files/files/lib/upgrade/nand.sh
+index a768abfb27..ab3559912e 100644
+--- a/package/base-files/files/lib/upgrade/nand.sh
++++ b/package/base-files/files/lib/upgrade/nand.sh
+@@ -57,6 +57,14 @@ nand_find_ubi() {
+ 	done
+ }
+ 
++nand_mtd_is_virtual() {
++	local mtdnum="$1"
++	local devpath
++
++	devpath="$(readlink -f "/sys/class/mtd/mtd${mtdnum}/device" 2>/dev/null)"
++	[ "${devpath#/sys/devices/virtual/mtd/}" != "$devpath" ]
++}
++
+ nand_get_magic_long() {
+ 	($2 < "$1" | dd bs=4 "skip=${3:-0}" count=1 | hexdump -v -n 4 -e '1/1 "%02x"') 2> /dev/null
+ }
+@@ -322,6 +330,8 @@ nand_upgrade_tar() {
+ 	local kernel_mtd kernel_length
+ 	if [ "$CI_KERNPART" != "none" ]; then
+ 		kernel_mtd="$(find_mtd_index "$CI_KERNPART")"
++		# Ignore gluebi-created MTDs for UBI volumes; update them as UBI volumes.
++		[ "$kernel_mtd" ] && nand_mtd_is_virtual "$kernel_mtd" && kernel_mtd=
+ 		kernel_length=$( ($cmd < "$tar_file" | tar xOf - "$board_dir/kernel" | wc -c) 2> /dev/null)
+ 		[ "$kernel_length" = 0 ] && kernel_length=
+ 	fi
+diff --git a/package/boot/uboot-tools/uboot-envtools/files/ath79 b/package/boot/uboot-tools/uboot-envtools/files/ath79
+index 5034cf1926..6431eb9681 100644
+--- a/package/boot/uboot-tools/uboot-envtools/files/ath79
++++ b/package/boot/uboot-tools/uboot-envtools/files/ath79
+@@ -94,6 +94,7 @@ yuncore,a782|\
+ yuncore,a930|\
+ yuncore,xd3200|\
+ yuncore,xd4200|\
++hak5,pineapple-tetra|\
+ ziking,cpe46b|\
+ zyxel,nbg6616)
+ 	ubootenv_add_uci_config "/dev/mtd1" "0x0" "0x10000" "0x10000"
+diff --git a/package/boot/uboot-tools/uboot-envtools/files/fw_loadenv b/package/boot/uboot-tools/uboot-envtools/files/fw_loadenv
+index 1c19d502fe..60b38721be 100644
+--- a/package/boot/uboot-tools/uboot-envtools/files/fw_loadenv
++++ b/package/boot/uboot-tools/uboot-envtools/files/fw_loadenv
+@@ -14,7 +14,7 @@ if (fs.lsdir(path)) {
+ if (!fs.lstat('/etc/fw_env.config') && fs.error() == 'No such file or directory')
+ 	exit(0);
+ 
+-let fp = fs.popen('fw_printenv');
++let fp = fs.popen('fw_printenv 2>/dev/null');
+ let raw = fp.read('all');
+ fp.close();
+ 
+diff --git a/package/kernel/linux/modules/usb.mk b/package/kernel/linux/modules/usb.mk
+index 7e76325d0b..cc60edffbb 100644
+--- a/package/kernel/linux/modules/usb.mk
++++ b/package/kernel/linux/modules/usb.mk
+@@ -82,12 +82,12 @@ $(eval $(call KernelPackage,usb-phy-nop))
+ define KernelPackage/phy-ath79-usb
+   TITLE:=Support for ATH79 USB PHY
+   KCONFIG:=CONFIG_PHY_AR7100_USB \
+-	CONFIG_PHY_AR7200_USB
++	CONFIG_PHY_ATH79_USB
+   DEPENDS:=@TARGET_ath79
+   HIDDEN:=1
+   FILES:=$(LINUX_DIR)/drivers/phy/phy-ar7100-usb.ko \
+-	$(LINUX_DIR)/drivers/phy/phy-ar7200-usb.ko
+-  AUTOLOAD:=$(call AutoLoad,21,phy-ar7100-usb phy-ar7200-usb,1)
++	$(LINUX_DIR)/drivers/phy/qualcomm/phy-ath79-usb.ko
++  AUTOLOAD:=$(call AutoLoad,21,phy-ar7100-usb phy-ath79-usb,1)
+   $(call AddDepends/usb)
+ endef
+ 
+diff --git a/package/kernel/mac80211/patches/ath9k/556-ath9k-of-disable-band.patch b/package/kernel/mac80211/patches/ath9k/556-ath9k-of-disable-band.patch
+new file mode 100644
+index 0000000000..db0388dd0c
+--- /dev/null
++++ b/package/kernel/mac80211/patches/ath9k/556-ath9k-of-disable-band.patch
+@@ -0,0 +1,69 @@
++From: Abdelkader Boudih <openwrt@seuros.com>
++Subject: [PATCH] ath9k: let the device tree disable a band
++
++Some SoC WMACs ship calibration data whose EEP_OP_MODE advertises a band
++the radio cannot physically drive.
++
++On the Hak5 WiFi Pineapple TETRA the AR9340 SoC WMAC (2.4 GHz only) has
++ART caldata with AR5416_OPFLAGS_11A set, so ath9k registers a phantom
++5 GHz band on phy0. OpenWrt's wifi auto-detect then picks band='5g' for
++that radio, which never works (5 GHz is the separate AR9580 PCIe card).
++
++Add the disable_2ghz/disable_5ghz flags and set them from the device
++tree so a board can pin a radio to its real band:
++
++	&wmac { qca,disable-5ghz; };
++
++Signed-off-by: Abdelkader Boudih <openwrt@seuros.com>
++---
++--- a/drivers/net/wireless/ath/ath9k/hw.h
+++++ b/drivers/net/wireless/ath/ath9k/hw.h
++@@ -983,6 +983,8 @@ struct ath_hw {
++ 	bool is_clk_25mhz;
++ 	int (*get_mac_revision)(struct ath_hw *ah);
++ 	int (*external_reset)(struct ath_hw *ah);
+++	bool disable_2ghz;
+++	bool disable_5ghz;
++ 
++ 	const struct firmware *eeprom_blob;
++ 	u16 *nvmem_blob;	/* devres managed */
++--- a/drivers/net/wireless/ath/ath9k/hw.c
+++++ b/drivers/net/wireless/ath/ath9k/hw.c
++@@ -2566,10 +2566,18 @@ int ath9k_hw_fill_cap_info(struct ath_hw
++ 	eeval = ah->eep_ops->get_eeprom(ah, EEP_OP_MODE);
++ 
++-	if (eeval & AR5416_OPFLAGS_11A)
++-		pCap->hw_caps |= ATH9K_HW_CAP_5GHZ;
+++	if (eeval & AR5416_OPFLAGS_11A) {
+++		if (ah->disable_5ghz)
+++			ath_warn(common, "disabling 5GHz band\n");
+++		else
+++			pCap->hw_caps |= ATH9K_HW_CAP_5GHZ;
+++	}
++ 
++-	if (eeval & AR5416_OPFLAGS_11G)
++-		pCap->hw_caps |= ATH9K_HW_CAP_2GHZ;
+++	if (eeval & AR5416_OPFLAGS_11G) {
+++		if (ah->disable_2ghz)
+++			ath_warn(common, "disabling 2GHz band\n");
+++		else
+++			pCap->hw_caps |= ATH9K_HW_CAP_2GHZ;
+++	}
++ 
++ 	if ((pCap->hw_caps & (ATH9K_HW_CAP_2GHZ | ATH9K_HW_CAP_5GHZ)) == 0) {
++ 		ath_err(common, "both bands are disabled\n");
++--- a/drivers/net/wireless/ath/ath9k/init.c
+++++ b/drivers/net/wireless/ath/ath9k/init.c
++@@ -646,6 +646,12 @@ static int ath9k_of_init(struct ath_soft
++ 		ah->ah_flags |= AH_NO_EEP_SWAP;
++ 	}
++ 
+++	if (of_property_read_bool(np, "qca,disable-5ghz"))
+++		ah->disable_5ghz = true;
+++
+++	if (of_property_read_bool(np, "qca,disable-2ghz"))
+++		ah->disable_2ghz = true;
+++
++ 	ret = of_get_mac_address(np, common->macaddr);
++ 	if (ret == -EPROBE_DEFER)
++ 		return ret;
+diff --git a/package/kernel/mac80211/patches/ath9k/557-ath9k-ahb-reset-the-AR9340-rtc-domain.patch b/package/kernel/mac80211/patches/ath9k/557-ath9k-ahb-reset-the-AR9340-rtc-domain.patch
+new file mode 100644
+index 0000000000..56bbad755b
+--- /dev/null
++++ b/package/kernel/mac80211/patches/ath9k/557-ath9k-ahb-reset-the-AR9340-rtc-domain.patch
+@@ -0,0 +1,89 @@
++From: Abdelkader Boudih <openwrt@seuros.com>
++Subject: [PATCH] ath9k: ahb: reset the AR9340 RTC domain before touching the MAC
++
++The AR9340 SoC (Hak5 WiFi Pineapple TETRA and similar boards) needs its
++RTC domain reset before the WMAC can be reset or woken reliably. Without
++it, the first access to AR_RTC_FORCE_WAKE (0x704c) locks the AHB bus and
++the watchdog resets the SoC, so loading ath9k reboots the board without
++a single message.
++
++Provide external_reset() for the AR9340 from the reset line in the device
++tree, like the other SoCs, pulse it once before the hardware is set up,
++and again at the start of every reset sequence, before the first
++AR_RTC_FORCE_WAKE access. Give the MAC the settling time it needs after
++the reset and the wakeup before the baseband is touched.
++
++Tested on: Hak5 WiFi Pineapple TETRA (AR9344 rev 3)
++
++Signed-off-by: Abdelkader Boudih <openwrt@seuros.com>
++---
++--- a/drivers/net/wireless/ath/ath9k/ahb.c
+++++ b/drivers/net/wireless/ath/ath9k/ahb.c
++@@ -145,6 +145,23 @@ static int qca955x_wmac_reset(struct ath
++ 	return ret;
++ }
++ 
+++/* the RTC domain has to be reset before the MAC can be woken up */
+++static int ar934x_wmac_reset(struct ath_hw *ah)
+++{
+++	struct ath_ahb *ahb = ath_ahb_from_ah(ah);
+++	int ret;
+++
+++	ret = reset_control_assert(ahb->reset);
+++	if (ret)
+++		return ret;
+++	mdelay(1);
+++
+++	ret = reset_control_deassert(ahb->reset);
+++	mdelay(1);
+++
+++	return ret;
+++}
+++
++ int ath_ahb_init_hw(struct ath_hw *ah)
++ {
++ 	struct ath_ahb *ahb = ath_ahb_from_ah(ah);
++@@ -189,6 +202,9 @@ int ath_ahb_init_hw(struct ath_hw *ah)
++ 		break;
++ 	}
++ 
+++	if (ah->hw_version.devid == AR9300_DEVID_AR9340 && ahb->reset)
+++		ah->external_reset = ar934x_wmac_reset;
+++
++ 	if (has_soc_rev && !ahb->soc)
++ 		dev_warn(ah->dev, "unknown SoC revision\n");
++ 
++--- a/drivers/net/wireless/ath/ath9k/hw.c
+++++ b/drivers/net/wireless/ath/ath9k/hw.c
++@@ -1518,6 +1518,19 @@ static bool ath9k_hw_set_reset_reg(struc
++ {
++ 	bool ret = false;
++ 
+++	if (AR_SREV_9340(ah) && ah->external_reset) {
+++		int err = ah->external_reset(ah);
+++
+++		if (err) {
+++			ath_err(ath9k_hw_common(ah),
+++				"AR9340 WMAC external reset failed: %d\n", err);
+++			return false;
+++		}
+++
+++		REG_WRITE(ah, AR_RTC_RESET(ah), 1);
+++		udelay(10);
+++	}
+++
++ 	if (AR_SREV_9300_20_OR_LATER(ah)) {
++ 		REG_WRITE(ah, AR_WA(ah), ah->WARegVal);
++ 		udelay(10);
++@@ -1564,6 +1578,10 @@ static bool ath9k_hw_chip_reset(struct a
++ 	if (!ath9k_hw_setpower(ah, ATH9K_PM_AWAKE))
++ 		return false;
++ 
+++	/* the AR934x needs settling time after reset and wakeup */
+++	if (AR_SREV_9340(ah))
+++		mdelay(50);
+++
++ 	ah->chip_fullsleep = false;
++ 
++ 	if (AR_SREV_9330(ah))
++
+diff --git a/target/linux/ath79/dts/ar9344_hak5_pineapple-tetra.dts b/target/linux/ath79/dts/ar9344_hak5_pineapple-tetra.dts
+new file mode 100644
+index 0000000000..e4d006dad0
+--- /dev/null
++++ b/target/linux/ath79/dts/ar9344_hak5_pineapple-tetra.dts
+@@ -0,0 +1,214 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++
++#include "ar9344.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++
++/ {
++	model = "Hak5 WiFi Pineapple TETRA";
++	compatible = "hak5,pineapple-tetra", "qca,ar9344";
++
++	chosen {
++		bootargs = "console=ttyS0,115200 ubi.mtd=ubi root=/dev/ubiblock0_1 rootfstype=squashfs ro rootwait";
++	};
++
++	aliases {
++		label-mac-device = &eth0;
++		led-boot = &led_status;
++		led-failsafe = &led_status;
++		led-running = &led_status;
++		led-upgrade = &led_status;
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led_ar9580: led-ar9580 {
++			label = "red:ar9580";
++			gpios = <&gpio 2 GPIO_ACTIVE_LOW>;
++		};
++
++		led_status: led-status {
++			function = LED_FUNCTION_STATUS;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&gpio 14 GPIO_ACTIVE_LOW>;
++		};
++
++		led_wan: led-wan {
++			function = LED_FUNCTION_WAN;
++			color = <LED_COLOR_ID_YELLOW>;
++			gpios = <&gpio 19 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	keys {
++		compatible = "gpio-keys";
++
++		reset {
++			label = "reset";
++			linux,code = <KEY_RESTART>;
++			gpios = <&gpio 17 GPIO_ACTIVE_LOW>;
++			debounce-interval = <60>;
++		};
++	};
++
++	reg_usb_vbus: reg-usb-vbus {
++		compatible = "regulator-fixed";
++		regulator-name = "usb_vbus";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpios = <&gpio 13 GPIO_ACTIVE_HIGH>;
++		startup-delay-us = <100000>;
++		enable-active-high;
++		regulator-always-on;
++	};
++};
++
++&ref {
++	clock-frequency = <40000000>;
++};
++
++&spi {
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-max-frequency = <25000000>;
++
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				label = "u-boot";
++				reg = <0x000000 0x0a0000>;
++				read-only;
++			};
++
++			partition@a0000 {
++				label = "u-boot-env";
++				reg = <0x0a0000 0x010000>;
++			};
++
++			art: partition@b0000 {
++				label = "art";
++				reg = <0x0b0000 0x050000>;
++				read-only;
++
++				nvmem-layout {
++					compatible = "fixed-layout";
++					#address-cells = <1>;
++					#size-cells = <1>;
++
++					macaddr_art_0: macaddr@0 {
++						compatible = "mac-base";
++						reg = <0x0 0x6>;
++						#nvmem-cell-cells = <1>;
++					};
++
++					macaddr_art_6: macaddr@6 {
++						reg = <0x6 0x6>;
++					};
++
++					cal_art_1000: calibration@1000 {
++						reg = <0x1000 0x440>;
++					};
++
++					cal_art_5000: calibration@5000 {
++						reg = <0x5000 0x844>;
++					};
++				};
++			};
++		};
++	};
++};
++
++&nand {
++	status = "okay";
++	qca,nand-swap-dma;
++
++	partitions {
++		compatible = "fixed-partitions";
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		partition@0 {
++			label = "ubi";
++			reg = <0x0 0x80000000>;
++		};
++	};
++};
++
++&eth0 {
++	status = "okay";
++
++	phy-handle = <&swphy4>;
++	phy-mode = "mii";
++
++	nvmem-cells = <&macaddr_art_0 0>;
++	nvmem-cell-names = "mac-address";
++};
++
++&eth1 {
++	status = "okay";
++
++	nvmem-cells = <&macaddr_art_6>;
++	nvmem-cell-names = "mac-address";
++
++	gmac-config {
++		device = <&gmac>;
++		switch-phy-swap = <0>;
++		switch-only-mode = <1>;
++	};
++};
++
++&wmac {
++	status = "okay";
++
++	/*
++	 * The AR9340 SoC WMAC is 2.4 GHz only, but the TETRA ART caldata
++	 * sets AR5416_OPFLAGS_11A, making ath9k register a phantom 5 GHz
++	 * band on phy0. Pin it to 2.4 GHz so wifi auto-detect picks 2g.
++	 * (5 GHz is the separate AR9580 PCIe radio on phy1.)
++	 */
++	qca,disable-5ghz;
++
++	nvmem-cells = <&macaddr_art_0 2>, <&cal_art_1000>;
++	nvmem-cell-names = "mac-address", "calibration";
++};
++
++&pcie {
++	status = "okay";
++
++	wifi@0,0 {
++		compatible = "pci168c,0033"; /* Atheros AR9580 */
++		reg = <0x0000 0 0 0 0>;
++		nvmem-cells = <&cal_art_5000>;
++		nvmem-cell-names = "calibration";
++	};
++};
++
++&uart {
++	status = "okay";
++};
++
++&usb {
++	/* The AR9344 USB core is a big-endian ChipIdea controller. */
++	compatible = "qca,ar9340-usb", "chipidea,usb2";
++	dr_mode = "host";
++	phy_type = "utmi_wide";
++	phy-names = "usb-phy";
++	vbus-supply = <&reg_usb_vbus>;
++	big-endian;
++	/delete-property/ caps-offset;
++	/delete-property/ has-transaction-translator;
++	status = "okay";
++};
++
++&usb_phy {
++	status = "okay";
++};
+diff --git a/target/linux/ath79/dts/ar934x.dtsi b/target/linux/ath79/dts/ar934x.dtsi
+index 8ebf8c7226..011faa4734 100644
+--- a/target/linux/ath79/dts/ar934x.dtsi
++++ b/target/linux/ath79/dts/ar934x.dtsi
+@@ -158,6 +158,7 @@
+ 			reg = <0x18100000 0x20000>;
+ 
+ 			clocks = <&pll ATH79_CLK_REF>;
++			resets = <&rst 27>; /* RTC domain */
+ 
+ 			status = "disabled";
+ 		};
+diff --git a/target/linux/ath79/files/drivers/mtd/nand/raw/ar934x_nand.c b/target/linux/ath79/files/drivers/mtd/nand/raw/ar934x_nand.c
+index 51de785d9a..fd41d7aaf7 100644
+--- a/target/linux/ath79/files/drivers/mtd/nand/raw/ar934x_nand.c
++++ b/target/linux/ath79/files/drivers/mtd/nand/raw/ar934x_nand.c
+@@ -145,16 +145,27 @@
+ 
+ /* default timing values */
+ #define AR934X_NFC_TIME_SEQ_DEFAULT	0x7fff
+-#define AR934X_NFC_TIMINGS_ASYN_DEFAULT	0x22
++#define AR934X_NFC_TIMINGS_ASYN_DEFAULT	0x11
+ #define AR934X_NFC_TIMINGS_SYN_DEFAULT	0xf
+ 
+-#define AR934X_NFC_ID_BUF_SIZE		8
++#define AR934X_NFC_ID_BUF_SIZE		2048
++#define AR934X_NFC_PARAM_BUF_SIZE	(3 * 256)	/* 3 ONFI parameter pages */
+ #define AR934X_NFC_DEV_READY_TIMEOUT	25 /* msecs */
+ #define AR934X_NFC_DMA_READY_TIMEOUT	25 /* msecs */
+ #define AR934X_NFC_DONE_TIMEOUT		1000
+ #define AR934X_NFC_DMA_RETRIES		20
++#define AR934X_NFC_WRITE_SETTLE_US	1000
++#define AR934X_NFC_VERIFY_WRITES	true
+ 
+-#define AR934X_NFC_USE_IRQ		true
++/*
++ * Use polling instead of IRQ completion. The kernel's early UBI auto-attach
++ * (OpenWrt 490-ubi-auto-attach) reads mtd0 at ~2s in a context where the
++ * NFC's IRQ-driven wait can fail its very first read ("UBI error: unable to
++ * read from mtd0") -> no rootfs -> panic on NAND boot. Polling the STATUS/
++ * DMA_READY registers has no IRQ dependency and reads reliably at any boot
++ * stage. Reads complete in microseconds so the busy-wait cost is negligible.
++ */
++#define AR934X_NFC_USE_IRQ		false
+ #define AR934X_NFC_IRQ_MASK		AR934X_NFC_INT_DEV_RDY(0)
+ 
+ #define  AR934X_NFC_GENSEQ_SMALL_PAGE_READ	0x30043
+@@ -231,7 +242,7 @@ static inline void nfc_debug_data(const char *label, void *data, int len) {}
+ 
+ static void ar934x_nfc_restart(struct ar934x_nfc *nfc);
+ 
+-static inline bool is_all_ff(u8 *buf, int len)
++static inline bool is_all_ff(const u8 *buf, int len)
+ {
+ 	while (len--)
+ 		if (buf[len] != 0xff)
+@@ -262,6 +273,9 @@ static struct mtd_info *ar934x_nfc_to_mtd(struct ar934x_nfc *nfc)
+ 	return nand_to_mtd(&nfc->nand_chip);
+ }
+ 
++static inline void ar934x_nfc_enable_hwecc(struct ar934x_nfc *nfc);
++static inline void ar934x_nfc_disable_hwecc(struct ar934x_nfc *nfc);
++
+ static inline bool ar934x_nfc_use_irq(struct ar934x_nfc *nfc)
+ {
+ 	return AR934X_NFC_USE_IRQ;
+@@ -396,6 +410,9 @@ static void ar934x_nfc_get_addr(struct ar934x_nfc *nfc, int column,
+ 		/* ERASE1 */
+ 		a0 = (page_addr & 0xffff) << 16;
+ 		a1 = (page_addr >> 16) & 0xf;
++	} else if (page_addr == -1) {
++		/* READID / PARAM: single address byte from column */
++		a0 = column & 0xff;
+ 	} else if (page_addr != -1) {
+ 		/* SEQIN, READ0, etc.. */
+ 
+@@ -506,21 +523,65 @@ retry:
+ 	return err;
+ }
+ 
+-static int ar934x_nfc_send_readid(struct ar934x_nfc *nfc, unsigned command)
++static int ar934x_nfc_send_readid(struct ar934x_nfc *nfc, unsigned command,
++				  int column)
+ {
+ 	u32 cmd_reg;
+ 	int err;
+ 
+-	nfc_dbg(nfc, "readid, cmd:%02x\n", command);
++	nfc_dbg(nfc, "readid, cmd:%02x addr:%02x\n", command,
++		column < 0 ? 0 : column);
+ 
+ 	cmd_reg = AR934X_NFC_CMD_SEQ_1C1AXR;
+ 	cmd_reg |= (command & AR934X_NFC_CMD_CMD0_M) << AR934X_NFC_CMD_CMD0_S;
+ 
+-	err = ar934x_nfc_do_rw_command(nfc, -1, -1, AR934X_NFC_ID_BUF_SIZE,
++	err = ar934x_nfc_do_rw_command(nfc, column, -1, AR934X_NFC_ID_BUF_SIZE,
+ 				       cmd_reg, nfc->ctrl_reg, false);
+ 
+ 	nfc_debug_data("[id] ", nfc->buf, AR934X_NFC_ID_BUF_SIZE);
+ 
++	dev_info(nfc->parent, "READID addr:%02x raw buf: %02x %02x %02x %02x %02x %02x %02x %02x (err=%d)\n",
++		column < 0 ? 0 : column,
++		nfc->buf[0], nfc->buf[1], nfc->buf[2], nfc->buf[3],
++		nfc->buf[4], nfc->buf[5], nfc->buf[6], nfc->buf[7], err);
++
++	return err;
++}
++
++static int ar934x_nfc_send_param(struct ar934x_nfc *nfc)
++{
++	u32 cmd_reg;
++	u32 ctrl_reg;
++	int err;
++
++	nfc_dbg(nfc, "read param page\n");
++
++	/*
++	 * Use the generic/custom sequence (0x32 = AR934X_NFC_CMD_SEQ_18) with
++	 * AR934X_NFC_GENSEQ_SMALL_PAGE_READ.  The GEN_SEQ sequence includes an
++	 * implicit R/B wait, which is required for PARAM (unlike 1C1AXR).
++	 *
++	 * The address cycle count comes from ctrl_reg.ADDR_CYCLE0, not from
++	 * GEN_SEQ_CTRL bits.  At probe time ctrl_reg has ADDR_CYCLE0=0 (no
++	 * address bytes sent), causing the NFC to echo the command byte into
++	 * the DMA buffer.  Override to 1 address cycle for PARAM.
++	 */
++	ctrl_reg = nfc->ctrl_reg;
++	ctrl_reg |= 1 << AR934X_NFC_CTRL_ADDR_CYCLE0_S;
++
++	ar934x_nfc_wr(nfc, AR934X_NFC_REG_GEN_SEQ_CTRL,
++		      AR934X_NFC_GENSEQ_SMALL_PAGE_READ);
++
++	cmd_reg = AR934X_NFC_CMD_SEQ_18;	/* 0x32 = use GEN_SEQ_CTRL */
++	cmd_reg |= (NAND_CMD_PARAM & AR934X_NFC_CMD_CMD0_M) << AR934X_NFC_CMD_CMD0_S;
++
++	err = ar934x_nfc_do_rw_command(nfc, 0, -1, AR934X_NFC_PARAM_BUF_SIZE,
++				       cmd_reg, ctrl_reg, false);
++
++	dev_info(nfc->parent, "PARAM buf[0..7]: %02x %02x %02x %02x %02x %02x %02x %02x (err=%d)\n",
++		nfc->buf[3], nfc->buf[2], nfc->buf[1], nfc->buf[0],
++		nfc->buf[7], nfc->buf[6], nfc->buf[5], nfc->buf[4], err);
++
+ 	return err;
+ }
+ 
+@@ -605,7 +666,7 @@ static int ar934x_nfc_send_write(struct ar934x_nfc *nfc, unsigned command,
+ 					cmd_reg, nfc->ctrl_reg, true);
+ }
+ 
+-static void ar934x_nfc_read_status(struct ar934x_nfc *nfc)
++static u32 ar934x_nfc_read_status_reg(struct ar934x_nfc *nfc)
+ {
+ 	u32 cmd_reg;
+ 	u32 status;
+@@ -619,10 +680,30 @@ static void ar934x_nfc_read_status(struct ar934x_nfc *nfc)
+ 	ar934x_nfc_write_cmd_reg(nfc, cmd_reg);
+ 	ar934x_nfc_wait_dev_ready(nfc);
+ 
+-	status = ar934x_nfc_rr(nfc, AR934X_NFC_REG_READ_STATUS);
++	status = ar934x_nfc_rr(nfc, AR934X_NFC_REG_READ_STATUS) & 0xff;
+ 
+-	nfc_dbg(nfc, "read status, cmd:%08x status:%02x\n",
+-		cmd_reg, (status & 0xff));
++	nfc_dbg(nfc, "read status, cmd:%08x status:%02x\n", cmd_reg, status);
++
++	return status;
++}
++
++static void ar934x_nfc_post_write(struct ar934x_nfc *nfc)
++{
++	/*
++	 * The reference QSDK AR934x driver waits 1 ms after PAGEPROG before
++	 * sampling status, then resets the NFC FIFO. The TETRA's large Micron
++	 * NAND accepts some marginal writes at the status-byte level but later
++	 * reads them back with uncorrectable ECC unless we give the array and
++	 * controller the same conservative settle/reset window.
++	 */
++	udelay(AR934X_NFC_WRITE_SETTLE_US);
++	ar934x_nfc_wr(nfc, AR934X_NFC_REG_FIFO_INIT, 1);
++	ar934x_nfc_wr(nfc, AR934X_NFC_REG_FIFO_INIT, 0);
++}
++
++static void ar934x_nfc_read_status(struct ar934x_nfc *nfc)
++{
++	u32 status = ar934x_nfc_read_status_reg(nfc);
+ 
+ 	if (nfc->swap_dma)
+ 		nfc->buf[0 ^ 3] = status;
+@@ -630,6 +711,126 @@ static void ar934x_nfc_read_status(struct ar934x_nfc *nfc)
+ 		nfc->buf[0] = status;
+ }
+ 
++/*
++ * Verify the NAND program/erase status byte after a PAGEPROG. The custom
++ * ecc.write_page paths bypass the framework's waitfunc (nand_write_page()
++ * only inspects the write_page() return value), so without this an
++ * unsuccessful program is silently reported as success and UBI keeps
++ * reusing the bad block. Mirrors the stock QSDK driver's ATH_NF_STATUS_OK
++ * check. Returns -EIO on program failure so the upper layers retire the
++ * block.
++ */
++static int ar934x_nfc_check_prog(struct ar934x_nfc *nfc, int page)
++{
++	u32 status;
++
++	ar934x_nfc_post_write(nfc);
++	status = ar934x_nfc_read_status_reg(nfc);
++
++	if (status & NAND_STATUS_FAIL) {
++		dev_dbg(nfc->parent, "program failed on page %d, status:%02x\n",
++			page, status);
++		return -EIO;
++	}
++
++	return 0;
++}
++
++static int ar934x_nfc_verify_page(struct nand_chip *chip, const u8 *buf,
++				  int page)
++{
++	struct ar934x_nfc *nfc = chip->priv;
++	struct mtd_info *mtd = ar934x_nfc_to_mtd(nfc);
++	u32 ecc_ctrl;
++	int err;
++
++	if (!AR934X_NFC_VERIFY_WRITES)
++		return 0;
++
++	ar934x_nfc_enable_hwecc(nfc);
++	err = ar934x_nfc_send_read(nfc, NAND_CMD_READ0, 0, page,
++				   mtd->writesize);
++	ar934x_nfc_disable_hwecc(nfc);
++	if (err)
++		return err;
++
++	ecc_ctrl = ar934x_nfc_rr(nfc, AR934X_NFC_REG_ECC_CTRL);
++	if ((ecc_ctrl & AR934X_NFC_ECC_CTRL_ERR_UNCORRECT) &&
++	    !(is_all_ff(nfc->buf, mtd->writesize) &&
++	      is_all_ff(buf, mtd->writesize))) {
++		dev_warn(nfc->parent,
++			 "readback verify ECC failed on page %d, ecc:%08x\n",
++			 page, ecc_ctrl);
++		return -EIO;
++	}
++
++	if (memcmp(nfc->buf, buf, mtd->writesize)) {
++		dev_warn(nfc->parent,
++			 "readback verify mismatch on page %d, ecc:%08x\n",
++			 page, ecc_ctrl);
++		return -EIO;
++	}
++
++	return 0;
++}
++
++static int ar934x_nfc_verify_raw_page(struct nand_chip *chip, const u8 *buf,
++				      int oob_required, int page)
++{
++	struct ar934x_nfc *nfc = chip->priv;
++	struct mtd_info *mtd = ar934x_nfc_to_mtd(nfc);
++	int len = mtd->writesize;
++	int err;
++
++	if (!AR934X_NFC_VERIFY_WRITES)
++		return 0;
++
++	if (oob_required)
++		len += mtd->oobsize;
++
++	err = ar934x_nfc_send_read(nfc, NAND_CMD_READ0, 0, page, len);
++	if (err)
++		return err;
++
++	if (memcmp(nfc->buf, buf, mtd->writesize)) {
++		dev_warn(nfc->parent, "raw readback verify mismatch on page %d\n",
++			 page);
++		return -EIO;
++	}
++
++	if (oob_required &&
++	    memcmp(&nfc->buf[mtd->writesize], chip->oob_poi, mtd->oobsize)) {
++		dev_warn(nfc->parent,
++			 "raw OOB readback verify mismatch on page %d\n", page);
++		return -EIO;
++	}
++
++	return 0;
++}
++
++static int ar934x_nfc_verify_oob(struct nand_chip *chip, int page)
++{
++	struct ar934x_nfc *nfc = chip->priv;
++	struct mtd_info *mtd = ar934x_nfc_to_mtd(nfc);
++	int err;
++
++	if (!AR934X_NFC_VERIFY_WRITES)
++		return 0;
++
++	err = ar934x_nfc_send_read(nfc, NAND_CMD_READ0, mtd->writesize, page,
++				   mtd->oobsize);
++	if (err)
++		return err;
++
++	if (memcmp(nfc->buf, chip->oob_poi, mtd->oobsize)) {
++		dev_warn(nfc->parent, "OOB readback verify mismatch on page %d\n",
++			 page);
++		return -EIO;
++	}
++
++	return 0;
++}
++
+ static void ar934x_nfc_cmdfunc(struct nand_chip *nand, unsigned int command,
+ 			       int column, int page_addr)
+ {
+@@ -647,7 +848,12 @@ static void ar934x_nfc_cmdfunc(struct nand_chip *nand, unsigned int command,
+ 
+ 	case NAND_CMD_READID:
+ 		nfc->read_id = true;
+-		ar934x_nfc_send_readid(nfc, command);
++		ar934x_nfc_send_readid(nfc, command, column);
++		break;
++
++	case NAND_CMD_PARAM:
++		nfc->read_id = true;	/* use ^3 byte-swap to correct DMA endianness */
++		ar934x_nfc_send_param(nfc);
+ 		break;
+ 
+ 	case NAND_CMD_READ0:
+@@ -844,12 +1050,22 @@ static int ar934x_nfc_write_oob(struct nand_chip *chip,
+ {
+ 	struct ar934x_nfc *nfc = chip->priv;
+ 	struct mtd_info *mtd = ar934x_nfc_to_mtd(nfc);
++	int err;
++
+ 	nfc_dbg(nfc, "write_oob: page:%d\n", page);
+ 
+ 	memcpy(nfc->buf, chip->oob_poi, mtd->oobsize);
+ 
+-	return ar934x_nfc_send_write(nfc, NAND_CMD_PAGEPROG, mtd->writesize,
+-				     page, mtd->oobsize);
++	err = ar934x_nfc_send_write(nfc, NAND_CMD_PAGEPROG, mtd->writesize,
++				    page, mtd->oobsize);
++	if (err)
++		return err;
++
++	err = ar934x_nfc_check_prog(nfc, page);
++	if (err)
++		return err;
++
++	return ar934x_nfc_verify_oob(chip, page);
+ }
+ 
+ static int ar934x_nfc_read_page_raw(
+@@ -959,6 +1175,7 @@ static int ar934x_nfc_write_page_raw(
+ 	struct ar934x_nfc *nfc = chip->priv;
+ 	struct mtd_info *mtd = ar934x_nfc_to_mtd(nfc);
+ 	int len;
++	int err;
+ 
+ 	nfc_dbg(nfc, "write_page_raw: page:%d oob:%d\n", page, oob_required);
+ 
+@@ -970,7 +1187,15 @@ static int ar934x_nfc_write_page_raw(
+ 		len += mtd->oobsize;
+ 	}
+ 
+-	return ar934x_nfc_send_write(nfc, NAND_CMD_PAGEPROG, 0, page, len);
++	err = ar934x_nfc_send_write(nfc, NAND_CMD_PAGEPROG, 0, page, len);
++	if (err)
++		return err;
++
++	err = ar934x_nfc_check_prog(nfc, page);
++	if (err)
++		return err;
++
++	return ar934x_nfc_verify_raw_page(chip, buf, oob_required, page);
+ }
+ 
+ static int ar934x_nfc_write_page(struct nand_chip *chip,
+@@ -998,7 +1223,14 @@ static int ar934x_nfc_write_page(struct nand_chip *chip,
+ 				    mtd->writesize);
+ 	ar934x_nfc_disable_hwecc(nfc);
+ 
+-	return err;
++	if (err)
++		return err;
++
++	err = ar934x_nfc_check_prog(nfc, page);
++	if (err)
++		return err;
++
++	return ar934x_nfc_verify_page(chip, buf, page);
+ }
+ 
+ static int ar934x_nfc_hw_reset_assert(struct ar934x_nfc *nfc)
+@@ -1104,6 +1336,9 @@ static int ar934x_nfc_init_tail(struct mtd_info *mtd)
+ 	case 16:
+ 	case 64:
+ 	case 128:
++	case 224:
++	case 256:
++	case 448:
+ 		ar934x_nfc_wr(nfc, AR934X_NFC_REG_SPARE_SIZE, mtd->oobsize);
+ 		break;
+ 
+@@ -1224,7 +1459,8 @@ static int ar934x_nfc_ooblayout_ecc(struct mtd_info *mtd, int section,
+ 		return -ERANGE;
+ 
+ 	oobregion->offset = 20;
+-	oobregion->length = 28;
++	/* HW BCH-4 emits 7 ECC bytes per 512-byte sector (8 sectors @ 4096) */
++	oobregion->length = (mtd->writesize / 512) * 7;
+ 
+ 	return 0;
+ }
+@@ -1238,8 +1474,8 @@ static int ar934x_nfc_ooblayout_free(struct mtd_info *mtd, int section,
+ 		oobregion->length = 16;
+ 		return 0;
+ 	case 1:
+-		oobregion->offset = 48;
+-		oobregion->length = 16;
++		oobregion->offset = 20 + (mtd->writesize / 512) * 7;
++		oobregion->length = mtd->oobsize - oobregion->offset;
+ 		return 0;
+ 	default:
+ 		return -ERANGE;
+@@ -1261,9 +1497,12 @@ static int ar934x_nfc_setup_hwecc(struct ar934x_nfc *nfc)
+ 
+ 	switch (mtd->writesize) {
+ 	case 2048:
++	case 4096:
+ 		/*
+ 		 * Writing a subpage separately is not supported, because
+ 		 * the controller only does ECC on full-page accesses.
++		 * The BCH-4 engine processes the page in 512-byte sectors
++		 * (4 sectors @ 2048, 8 sectors @ 4096), 7 ECC bytes each.
+ 		 */
+ 
+ 		nand->ecc.size = 512;
+@@ -1323,13 +1562,39 @@ static int ar934x_nfc_attach_chip(struct nand_chip *nand)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * The original Pineapple TETRA firmware wrote ECC data at OOB byte 0,
++	 * overwriting the bad block marker.  This causes ALL blocks to appear
++	 * "bad" on first boot, making the device unformattable.
++	 *
++	 * NAND_NO_BBM_QUIRK only bypasses bbt_block_checkbad() used when
++	 * searching for an existing BBT header — it does NOT prevent create_bbt()
++	 * from scanning every block via scan_block_fast() and marking them bad.
++	 *
++	 * NAND_SKIP_BBTSCAN skips nand_create_bbt() entirely (nand_base.c:6466),
++	 * so all blocks appear non-bad to mtd_block_isbad() and UBI can attach.
++	 * Factory bad blocks are accepted as a trade-off for a fresh install;
++	 * UBI will discover them on first erase.
++	 */
++	nand->options |= NAND_SKIP_BBTSCAN | NAND_NO_BBM_QUIRK;
++
+ 	if (nand->ecc.engine_type == NAND_ECC_ENGINE_TYPE_ON_HOST) {
+-		if (mtd->writesize == 2048)
++		if (mtd->writesize == 2048 || mtd->writesize == 4096) {
+ 			nand->options |= NAND_NO_SUBPAGE_WRITE;
+-
+-		ret = ar934x_nfc_setup_hwecc(nfc);
+-		if (ret)
+-			return ret;
++			ret = ar934x_nfc_setup_hwecc(nfc);
++			if (ret)
++				return ret;
++		} else {
++			/*
++			 * HW BCH ECC is wired up for 2048- and 4096-byte pages
++			 * (the engine works on 512-byte sectors). Other sizes
++			 * fall back to no ECC so the device at least registers.
++			 */
++			dev_warn(dev,
++				 "page size %d: HW ECC unsupported, using no ECC (read-only safe)\n",
++				 mtd->writesize);
++			nand->ecc.engine_type = NAND_ECC_ENGINE_TYPE_NONE;
++		}
+ 	} else if (nand->ecc.engine_type != NAND_ECC_ENGINE_TYPE_SOFT) {
+ 		dev_err(dev, "unknown ECC mode %d\n", nand->ecc.engine_type);
+ 		return -EINVAL;
+diff --git a/target/linux/ath79/generic/base-files/etc/board.d/01_leds b/target/linux/ath79/generic/base-files/etc/board.d/01_leds
+index efbb8a6930..55d825e45d 100644
+--- a/target/linux/ath79/generic/base-files/etc/board.d/01_leds
++++ b/target/linux/ath79/generic/base-files/etc/board.d/01_leds
+@@ -292,6 +292,12 @@ glinet,gl-x750)
+ hak5,lan-turtle)
+ 	ucidef_set_led_netdev "wan" "WAN" "orange:system" "eth1"
+ 	;;
++hak5,pineapple-tetra)
++	ucidef_set_hostname "ananas"
++	ucidef_set_led_netdev "wan" "WAN" "yellow:wan" "eth0"
++	ucidef_set_led_wlan "wlan5g" "5GHz" "red:ar9580" "phy1tpt"
++	ucidef_set_led_heartbeat "status" "Status" "blue:status"
++	;;
+ joyit,jt-or750i|\
+ yuncore,xd3200)
+ 	ucidef_set_led_default "ath10k" "ath10k-disable" "ath10k-phy0" "0"
+diff --git a/target/linux/ath79/generic/base-files/etc/board.d/02_network b/target/linux/ath79/generic/base-files/etc/board.d/02_network
+index 26ef1774d6..f8d82c2ff3 100644
+--- a/target/linux/ath79/generic/base-files/etc/board.d/02_network
++++ b/target/linux/ath79/generic/base-files/etc/board.d/02_network
+@@ -55,6 +55,7 @@ ath79_setup_interfaces()
+ 	fortinet,fap-321-c|\
+ 	glinet,gl-ar300m-lite|\
+ 	glinet,gl-usb150|\
++	hak5,pineapple-tetra|\
+ 	hak5,wifi-pineapple-nano|\
+ 	huawei,ap6010dn|\
+ 	meraki,mr16|\
+diff --git a/target/linux/ath79/generic/base-files/etc/init.d/tetra-hostname b/target/linux/ath79/generic/base-files/etc/init.d/tetra-hostname
+new file mode 100644
+index 0000000000..d4f19e260b
+--- /dev/null
++++ b/target/linux/ath79/generic/base-files/etc/init.d/tetra-hostname
+@@ -0,0 +1,15 @@
++#!/bin/sh /etc/rc.common
++# Set TETRA hostname to 'ananas'
++
++START=12
++STOP=99
++USE_PROCD=1
++
++start_service() {
++	local board
++	board=$(cat /tmp/sysinfo/board_name 2>/dev/null)
++	[ "$board" = "hak5,pineapple-tetra" ] || return 0
++	uci -q set system.@system[0].hostname='ananas'
++	uci -q commit system
++	echo 'ananas' > /proc/sys/kernel/hostname
++}
+diff --git a/target/linux/ath79/generic/base-files/etc/uci-defaults/11_hak5-tetra-network b/target/linux/ath79/generic/base-files/etc/uci-defaults/11_hak5-tetra-network
+new file mode 100644
+index 0000000000..710d3343e3
+--- /dev/null
++++ b/target/linux/ath79/generic/base-files/etc/uci-defaults/11_hak5-tetra-network
+@@ -0,0 +1,13 @@
++#!/bin/sh
++
++board=$(cat /tmp/sysinfo/board_name 2>/dev/null)
++[ "$board" = "hak5,pineapple-tetra" ] || exit 0
++
++uci -q batch <<-EOC
++	set network.lan.proto=dhcp
++	delete network.lan.ipaddr
++	delete network.lan.ip6assign
++	commit network
++EOC
++
++exit 0
+diff --git a/target/linux/ath79/image/nand.mk b/target/linux/ath79/image/nand.mk
+index 22ad08eabe..e81ca6393c 100644
+--- a/target/linux/ath79/image/nand.mk
++++ b/target/linux/ath79/image/nand.mk
+@@ -213,6 +213,36 @@ define Device/glinet_gl-e750
+ endef
+ TARGET_DEVICES += glinet_gl-e750
+ 
++define Device/hak5_pineapple-tetra
++  SOC := ar9344
++  DEVICE_VENDOR := Hak5
++  DEVICE_MODEL := WiFi Pineapple TETRA
++  DEVICE_PACKAGES := kmod-usb2 kmod-usb-chipidea2 kmod-usb-storage kmod-ath9k \
++	block-mount kmod-fs-vfat kmod-fs-exfat \
++	kmod-nls-cp437 kmod-nls-iso8859-1 kmod-nls-utf8 \
++	-wpad-basic-mbedtls wpad-openssl hostapd-utils wpa-cli \
++	ubi-utils nand-utils kmod-fs-ubifs \
++	opkg openssl-util freeradius3-default freeradius3-democerts freeradius3-utils \
++	tcpdump iw wireless-tools aircrack-ng \
++	hcxdumptool hcxtools reaver horst \
++	nmap ncat hping3 arp-scan netdiscover \
++	redsocks tor \
++	htop curl \
++	ananas
++  BLOCKSIZE := 512k
++  PAGESIZE := 4096
++  UBINIZE_OPTS := -E 5
++  MKUBIFS_OPTS := -m 4096 -e 516096 -c 4096
++  KERNEL := kernel-bin | append-dtb | uImage none
++  KERNEL_INITRAMFS := $$(KERNEL)
++  KERNEL_IN_UBI := 1
++  IMAGES := factory.bin sysupgrade.tar
++  IMAGE/sysupgrade.tar := sysupgrade-tar | append-metadata
++  IMAGE/factory.bin := append-ubi
++  SUPPORTED_DEVICES += hak5,pineapple-tetra pineapple-tetra
++endef
++TARGET_DEVICES += hak5_pineapple-tetra
++
+ define Device/glinet_gl-s200-common
+   SOC := qca9531
+   DEVICE_VENDOR := GL.iNet
+diff --git a/target/linux/ath79/nand/base-files/etc/board.d/01_leds b/target/linux/ath79/nand/base-files/etc/board.d/01_leds
+index a7b1fc932d..02b75227ef 100644
+--- a/target/linux/ath79/nand/base-files/etc/board.d/01_leds
++++ b/target/linux/ath79/nand/base-files/etc/board.d/01_leds
+@@ -10,6 +10,9 @@ dongwon,dw02-412h-64m|\
+ dongwon,dw02-412h-128m)
+ 	ucidef_set_led_switch "wan" "WAN" "green:wan" "switch0" "0x02"
+ 	;;
++hak5,pineapple-tetra)
++	ucidef_set_led_netdev "wan" "WAN" "yellow:wan" "eth0"
++	;;
+ glinet,gl-ar300m-nand|\
+ glinet,gl-ar300m-nor)
+ 	ucidef_set_led_netdev "lan" "LAN" "green:lan" "eth0"
+diff --git a/target/linux/ath79/nand/base-files/etc/board.d/02_network b/target/linux/ath79/nand/base-files/etc/board.d/02_network
+index 7e7d8ed725..d3b42a3737 100644
+--- a/target/linux/ath79/nand/base-files/etc/board.d/02_network
++++ b/target/linux/ath79/nand/base-files/etc/board.d/02_network
+@@ -11,6 +11,9 @@ ath79_setup_interfaces()
+ 	meraki,mr18)
+ 		ucidef_set_interface_lan "eth0"
+ 		;;
++	hak5,pineapple-tetra)
++		ucidef_set_interface_lan "eth0"
++		;;
+ 	domywifi,dw33d)
+ 		ucidef_add_switch "switch0" \
+ 			"0u@eth0" "1:wan" "2:lan" "3:lan" "4:lan" "5:lan" "6u@eth1"
+@@ -103,6 +106,11 @@ ath79_setup_macs()
+ 		wan_mac=$(mtd_get_mac_binary art 0x0)
+ 		label_mac=$wan_mac
+ 		;;
++	hak5,pineapple-tetra)
++		wan_mac=$(mtd_get_mac_binary art 0x0)
++		lan_mac=$(mtd_get_mac_binary art 0x6)
++		label_mac=$wan_mac
++		;;
+ 	glinet,gl-x1200-nor|\
+ 	glinet,gl-x1200-nor-nand)
+ 		wan_mac=$(mtd_get_mac_binary art 0x0)
+diff --git a/target/linux/ath79/nand/base-files/etc/uci-defaults/10_hak5-tetra b/target/linux/ath79/nand/base-files/etc/uci-defaults/10_hak5-tetra
+new file mode 100644
+index 0000000000..c54ee0bc61
+--- /dev/null
++++ b/target/linux/ath79/nand/base-files/etc/uci-defaults/10_hak5-tetra
+@@ -0,0 +1,10 @@
++#!/bin/sh
++
++. /lib/functions/system.sh
++
++[ "$(board_name)" = "hak5,pineapple-tetra" ] || exit 0
++
++uci -q set system.@system[0].hostname='ananas'
++uci commit system
++
++exit 0
+diff --git a/target/linux/ath79/nand/base-files/etc/uci-defaults/11_hak5-tetra-network b/target/linux/ath79/nand/base-files/etc/uci-defaults/11_hak5-tetra-network
+new file mode 100755
+index 0000000000..710d3343e3
+--- /dev/null
++++ b/target/linux/ath79/nand/base-files/etc/uci-defaults/11_hak5-tetra-network
+@@ -0,0 +1,13 @@
++#!/bin/sh
++
++board=$(cat /tmp/sysinfo/board_name 2>/dev/null)
++[ "$board" = "hak5,pineapple-tetra" ] || exit 0
++
++uci -q batch <<-EOC
++	set network.lan.proto=dhcp
++	delete network.lan.ipaddr
++	delete network.lan.ip6assign
++	commit network
++EOC
++
++exit 0
+diff --git a/target/linux/ath79/nand/config-default b/target/linux/ath79/nand/config-default
+index fd8cdf61f6..9231f62100 100644
+--- a/target/linux/ath79/nand/config-default
++++ b/target/linux/ath79/nand/config-default
+@@ -21,6 +21,7 @@ CONFIG_MTD_UBI_WL_THRESHOLD=4096
+ # CONFIG_PCI_ATH79 is not set
+ CONFIG_POWER_RESET=y
+ CONFIG_POWER_RESET_GPIO_RESTART=y
++CONFIG_REGULATOR_FIXED_VOLTAGE=y
+ CONFIG_UBIFS_FS=y
+ CONFIG_XXHASH=y
+ CONFIG_ZLIB_DEFLATE=y
+diff --git a/target/linux/ath79/nand/target.mk b/target/linux/ath79/nand/target.mk
+index e0900abfe4..2bbe52e7e3 100644
+--- a/target/linux/ath79/nand/target.mk
++++ b/target/linux/ath79/nand/target.mk
+@@ -1,6 +1,6 @@
+ BOARDNAME := Generic devices with NAND flash
+ 
+-FEATURES += nand
++FEATURES += nand ubifs
+ 
+ DEFAULT_PACKAGES += wpad-basic-mbedtls
+ 
+diff --git a/target/linux/ath79/patches-6.18/705-phy-ath79-usb-add-ar7200-support.patch b/target/linux/ath79/patches-6.18/705-phy-ath79-usb-add-ar7200-support.patch
+new file mode 100644
+index 0000000000..cb2d8cbb76
+--- /dev/null
++++ b/target/linux/ath79/patches-6.18/705-phy-ath79-usb-add-ar7200-support.patch
+@@ -0,0 +1,169 @@
++From 0e1a03afeeff8effe699aa81df91c56a7d8a8225 Mon Sep 17 00:00:00 2001
++From: Abdelkader Boudih <openwrt@seuros.com>
++Date: Thu, 10 Dec 2026 08:45:56 +0000
++Subject: [PATCH 1/3] phy: qualcomm: phy-ath79-usb: add AR7200 support
++
++The AR7200 family has the same USB PHY as the AR7100 plus a second
++reset line for the analog part. Add a "qca,ar7200-usb-phy" compatible
++that additionally looks up an optional "phy-analog" reset.
++
++On this variant power_on() does not just deassert the resets. A
++bootloader that initialises USB hands the PHY over already out of reset
++and possibly half configured, in which case a deassert-only sequence
++resets nothing and the stale state corrupts high speed descriptor reads.
++Assert both resets, wait, then deassert them in turn and give the analog
++PLL time to relock.
++
++The suspend override reset is looked up as "suspend-override" on the
++new variant, which is the name used by the binding. The AR7100 lookup is
++left untouched.
++
++Signed-off-by: Abdelkader Boudih <openwrt@seuros.com>
++---
++ drivers/phy/qualcomm/phy-ath79-usb.c | 79 ++++++++++++++++++++++++++--
++ 1 file changed, 76 insertions(+), 3 deletions(-)
++
++diff --git a/drivers/phy/qualcomm/phy-ath79-usb.c b/drivers/phy/qualcomm/phy-ath79-usb.c
++index f8d0199..d9315cf 100644
++--- a/drivers/phy/qualcomm/phy-ath79-usb.c
+++++ b/drivers/phy/qualcomm/phy-ath79-usb.c
++@@ -5,20 +5,64 @@
++  * Copyright (C) 2015-2018 Alban Bedel <albeu@free.fr>
++  */
++ 
+++#include <linux/delay.h>
++ #include <linux/mod_devicetable.h>
++ #include <linux/module.h>
++ #include <linux/platform_device.h>
++ #include <linux/phy/phy.h>
+++#include <linux/property.h>
++ #include <linux/reset.h>
++ 
+++struct ath79_usb_phy_data {
+++	const char *suspend_override_name;
+++	bool has_analog_reset;
+++};
+++
++ struct ath79_usb_phy {
++ 	struct reset_control *reset;
+++	/* Only present on some AR7200 family SoCs. */
+++	struct reset_control *reset_analog;
++ 	/* The suspend override logic is inverted, hence the no prefix
++ 	 * to make the code a bit easier to understand.
++ 	 */
++ 	struct reset_control *no_suspend_override;
++ };
++ 
+++/*
+++ * The bootloader may already have taken the PHY out of reset and left it in
+++ * a half configured state, in which case only deasserting the resets would
+++ * not reset anything. Force a full reset pulse and give the analog PLL time
+++ * to relock.
+++ */
+++static int ath79_usb_phy_reset_pulse(struct ath79_usb_phy *priv)
+++{
+++	int err;
+++
+++	err = reset_control_assert(priv->reset);
+++	if (err)
+++		return err;
+++
+++	err = reset_control_assert(priv->reset_analog);
+++	if (err)
+++		return err;
+++
+++	fsleep(10000);
+++
+++	err = reset_control_deassert(priv->reset);
+++	if (err)
+++		return err;
+++
+++	fsleep(1000);
+++
+++	err = reset_control_deassert(priv->reset_analog);
+++	if (err)
+++		return err;
+++
+++	fsleep(10000);
+++
+++	return 0;
+++}
+++
++ static int ath79_usb_phy_power_on(struct phy *phy)
++ {
++ 	struct ath79_usb_phy *priv = phy_get_drvdata(phy);
++@@ -30,7 +74,10 @@ static int ath79_usb_phy_power_on(struct phy *phy)
++ 			return err;
++ 	}
++ 
++-	err = reset_control_deassert(priv->reset);
+++	if (priv->reset_analog)
+++		err = ath79_usb_phy_reset_pulse(priv);
+++	else
+++		err = reset_control_deassert(priv->reset);
++ 	if (err && priv->no_suspend_override)
++ 		reset_control_deassert(priv->no_suspend_override);
++ 
++@@ -46,6 +93,12 @@ static int ath79_usb_phy_power_off(struct phy *phy)
++ 	if (err)
++ 		return err;
++ 
+++	if (priv->reset_analog) {
+++		err = reset_control_assert(priv->reset_analog);
+++		if (err)
+++			return err;
+++	}
+++
++ 	if (priv->no_suspend_override) {
++ 		err = reset_control_deassert(priv->no_suspend_override);
++ 		if (err)
++@@ -63,6 +116,7 @@ static const struct phy_ops ath79_usb_phy_ops = {
++ 
++ static int ath79_usb_phy_probe(struct platform_device *pdev)
++ {
+++	const struct ath79_usb_phy_data *data;
++ 	struct ath79_usb_phy *priv;
++ 	struct phy *phy;
++ 
++@@ -74,8 +128,17 @@ static int ath79_usb_phy_probe(struct platform_device *pdev)
++ 	if (IS_ERR(priv->reset))
++ 		return PTR_ERR(priv->reset);
++ 
+++	data = device_get_match_data(&pdev->dev);
+++
+++	if (data->has_analog_reset) {
+++		priv->reset_analog =
+++			devm_reset_control_get_optional(&pdev->dev, "phy-analog");
+++		if (IS_ERR(priv->reset_analog))
+++			return PTR_ERR(priv->reset_analog);
+++	}
+++
++ 	priv->no_suspend_override = devm_reset_control_get_optional(
++-		&pdev->dev, "usb-suspend-override");
+++		&pdev->dev, data->suspend_override_name);
++ 	if (IS_ERR(priv->no_suspend_override))
++ 		return PTR_ERR(priv->no_suspend_override);
++ 
++@@ -89,8 +152,18 @@ static int ath79_usb_phy_probe(struct platform_device *pdev)
++ 				&pdev->dev, of_phy_simple_xlate));
++ }
++ 
+++static const struct ath79_usb_phy_data ar7100_usb_phy_data = {
+++	.suspend_override_name = "usb-suspend-override",
+++};
+++
+++static const struct ath79_usb_phy_data ar7200_usb_phy_data = {
+++	.suspend_override_name = "suspend-override",
+++	.has_analog_reset = true,
+++};
+++
++ static const struct of_device_id ath79_usb_phy_of_match[] = {
++-	{ .compatible = "qca,ar7100-usb-phy" },
+++	{ .compatible = "qca,ar7100-usb-phy", .data = &ar7100_usb_phy_data },
+++	{ .compatible = "qca,ar7200-usb-phy", .data = &ar7200_usb_phy_data },
++ 	{}
++ };
++ MODULE_DEVICE_TABLE(of, ath79_usb_phy_of_match);
++-- 
++2.56.1
++
+diff --git a/target/linux/ath79/patches-6.18/706-usb-chipidea-add-big-endian-support.patch b/target/linux/ath79/patches-6.18/706-usb-chipidea-add-big-endian-support.patch
+new file mode 100644
+index 0000000000..0eb26a09bf
+--- /dev/null
++++ b/target/linux/ath79/patches-6.18/706-usb-chipidea-add-big-endian-support.patch
+@@ -0,0 +1,89 @@
++From 94804e19c1b690971de5ad34a746fba6c27ae66f Mon Sep 17 00:00:00 2001
++From: Abdelkader Boudih <openwrt@seuros.com>
++Date: Thu, 10 Dec 2026 08:45:56 +0000
++Subject: [PATCH 2/3] usb: chipidea: add support for big-endian controllers
++
++The host glue never sets big_endian_mmio or big_endian_desc on the
++embedded EHCI instance, so ci_hdrc cannot drive a big-endian controller
++such as the one in the AR9340: descriptors are read byte-swapped, and
++tdi_reset() does not set the endianness select bit in USBMODE, which
++leaves the data buffers swapped as well.
++
++Parse the "big-endian", "big-endian-regs" and "big-endian-desc"
++properties, as the generic EHCI platform driver does, and pass them on
++to the EHCI core through two new platform data flags.
++
++The EHCI core compiles the big-endian handling out unless
++USB_EHCI_BIG_ENDIAN_DESC and USB_EHCI_BIG_ENDIAN_MMIO are enabled, so
++select them from USB_CHIPIDEA_HOST on big-endian CPUs. Behaviour is
++unchanged unless one of the properties is present.
++
++Signed-off-by: Abdelkader Boudih <openwrt@seuros.com>
++---
++ drivers/usb/chipidea/Kconfig | 2 ++
++ drivers/usb/chipidea/core.c  | 8 ++++++++
++ drivers/usb/chipidea/host.c  | 2 ++
++ include/linux/usb/chipidea.h | 2 ++
++ 4 files changed, 14 insertions(+)
++
++diff --git a/drivers/usb/chipidea/Kconfig b/drivers/usb/chipidea/Kconfig
++index bab45bc..11ae225 100644
++--- a/drivers/usb/chipidea/Kconfig
+++++ b/drivers/usb/chipidea/Kconfig
++@@ -29,6 +29,8 @@ config USB_CHIPIDEA_HOST
++ 	bool "ChipIdea host controller"
++ 	depends on USB_EHCI_HCD
++ 	select USB_EHCI_ROOT_HUB_TT
+++	select USB_EHCI_BIG_ENDIAN_DESC if CPU_BIG_ENDIAN
+++	select USB_EHCI_BIG_ENDIAN_MMIO if CPU_BIG_ENDIAN
++ 	help
++ 	  Say Y here to enable host controller functionality of the
++ 	  ChipIdea driver.
++diff --git a/drivers/usb/chipidea/core.c b/drivers/usb/chipidea/core.c
++index 4d3a89b..eb1b1ff 100644
++--- a/drivers/usb/chipidea/core.c
+++++ b/drivers/usb/chipidea/core.c
++@@ -758,6 +758,14 @@ static int ci_get_platdata(struct device *dev,
++ 	if (of_property_read_bool(dev->of_node, "non-zero-ttctrl-ttha"))
++ 		platdata->flags |= CI_HDRC_SET_NON_ZERO_TTHA;
++ 
+++	if (of_property_read_bool(dev->of_node, "big-endian-desc") ||
+++	    of_property_read_bool(dev->of_node, "big-endian"))
+++		platdata->flags |= CI_HDRC_BIG_ENDIAN_DESC;
+++
+++	if (of_property_read_bool(dev->of_node, "big-endian-regs") ||
+++	    of_property_read_bool(dev->of_node, "big-endian"))
+++		platdata->flags |= CI_HDRC_BIG_ENDIAN_MMIO;
+++
++ 	ext_id = ERR_PTR(-ENODEV);
++ 	ext_vbus = ERR_PTR(-ENODEV);
++ 	if (of_property_present(dev->of_node, "extcon")) {
++diff --git a/drivers/usb/chipidea/host.c b/drivers/usb/chipidea/host.c
++index ced6076..dec6ee6 100644
++--- a/drivers/usb/chipidea/host.c
+++++ b/drivers/usb/chipidea/host.c
++@@ -152,6 +152,8 @@ static int host_start(struct ci_hdrc *ci)
++ 	ehci->has_tdi_phy_lpm = ci->hw_bank.lpm;
++ 	ehci->imx28_write_fix = ci->imx28_write_fix;
++ 	ehci->has_ci_pec_bug = ci->has_portsc_pec_bug;
+++	ehci->big_endian_desc = !!(ci->platdata->flags & CI_HDRC_BIG_ENDIAN_DESC);
+++	ehci->big_endian_mmio = !!(ci->platdata->flags & CI_HDRC_BIG_ENDIAN_MMIO);
++ 
++ 	priv = (struct ehci_ci_priv *)ehci->priv;
++ 	priv->reg_vbus = NULL;
++diff --git a/include/linux/usb/chipidea.h b/include/linux/usb/chipidea.h
++index e17ebee..566b19e 100644
++--- a/include/linux/usb/chipidea.h
+++++ b/include/linux/usb/chipidea.h
++@@ -66,6 +66,8 @@ struct ci_hdrc_platform_data {
++ #define CI_HDRC_HAS_PORTSC_PEC_MISSED	BIT(17)
++ #define CI_HDRC_FORCE_VBUS_ACTIVE_ALWAYS	BIT(18)
++ #define	CI_HDRC_HAS_SHORT_PKT_LIMIT	BIT(19)
+++#define CI_HDRC_BIG_ENDIAN_DESC		BIT(20)
+++#define CI_HDRC_BIG_ENDIAN_MMIO		BIT(21)
++ 	enum usb_dr_mode	dr_mode;
++ #define CI_HDRC_CONTROLLER_RESET_EVENT		0
++ #define CI_HDRC_CONTROLLER_STOPPED_EVENT	1
++-- 
++2.56.1
++
+diff --git a/target/linux/ath79/patches-6.18/707-usb-chipidea-usb2-handle-optional-reset.patch b/target/linux/ath79/patches-6.18/707-usb-chipidea-usb2-handle-optional-reset.patch
+new file mode 100644
+index 0000000000..428420e7d7
+--- /dev/null
++++ b/target/linux/ath79/patches-6.18/707-usb-chipidea-usb2-handle-optional-reset.patch
+@@ -0,0 +1,92 @@
++From e5449446b8f42479923770bd0d97636fd8cce94c Mon Sep 17 00:00:00 2001
++From: Abdelkader Boudih <openwrt@seuros.com>
++Date: Thu, 10 Dec 2026 08:45:56 +0000
++Subject: [PATCH 3/3] usb: chipidea: ci_hdrc_usb2: handle an optional reset
++
++On some SoCs the controller sits behind a reset line that is held
++asserted out of reset, such as the USB host reset of the AR9340. The
++generic EHCI platform driver deasserts such a reset, but ci_hdrc_usb2
++ignores the "resets" property that chipidea,usb2-common already
++describes, so the controller would be left in reset.
++
++Get an optional reset, deassert it after the clock is enabled and
++assert it again on remove or on probe failure.
++
++Signed-off-by: Abdelkader Boudih <openwrt@seuros.com>
++---
++ drivers/usb/chipidea/ci_hdrc_usb2.c | 18 +++++++++++++++++-
++ 1 file changed, 17 insertions(+), 1 deletion(-)
++
++diff --git a/drivers/usb/chipidea/ci_hdrc_usb2.c b/drivers/usb/chipidea/ci_hdrc_usb2.c
++index 8ffa1e9..e5f5633 100644
++--- a/drivers/usb/chipidea/ci_hdrc_usb2.c
+++++ b/drivers/usb/chipidea/ci_hdrc_usb2.c
++@@ -12,6 +12,7 @@
++ #include <linux/phy/phy.h>
++ #include <linux/platform_device.h>
++ #include <linux/property.h>
+++#include <linux/reset.h>
++ #include <linux/usb/chipidea.h>
++ #include <linux/usb/hcd.h>
++ #include <linux/usb/ulpi.h>
++@@ -21,6 +22,7 @@
++ struct ci_hdrc_usb2_priv {
++ 	struct platform_device	*ci_pdev;
++ 	struct clk		*clk;
+++	struct reset_control	*rst;
++ };
++ 
++ static const struct ci_hdrc_platform_data ci_default_pdata = {
++@@ -74,12 +76,23 @@ static int ci_hdrc_usb2_probe(struct platform_device *pdev)
++ 	if (IS_ERR(priv->clk))
++ 		return PTR_ERR(priv->clk);
++ 
+++	priv->rst = devm_reset_control_get_optional_exclusive(dev, NULL);
+++	if (IS_ERR(priv->rst))
+++		return dev_err_probe(dev, PTR_ERR(priv->rst),
+++				     "failed to get the reset\n");
+++
++ 	ret = clk_prepare_enable(priv->clk);
++ 	if (ret) {
++ 		dev_err(dev, "failed to enable the clock: %d\n", ret);
++ 		return ret;
++ 	}
++ 
+++	ret = reset_control_deassert(priv->rst);
+++	if (ret) {
+++		dev_err(dev, "failed to deassert the reset: %d\n", ret);
+++		goto clk_err;
+++	}
+++
++ 	ci_pdata->name = dev_name(dev);
++ 
++ 	priv->ci_pdev = ci_hdrc_add_device(dev, pdev->resource,
++@@ -90,7 +103,7 @@ static int ci_hdrc_usb2_probe(struct platform_device *pdev)
++ 			dev_err(dev,
++ 				"failed to register ci_hdrc platform device: %d\n",
++ 				ret);
++-		goto clk_err;
+++		goto rst_err;
++ 	}
++ 
++ 	platform_set_drvdata(pdev, priv);
++@@ -100,6 +113,8 @@ static int ci_hdrc_usb2_probe(struct platform_device *pdev)
++ 
++ 	return 0;
++ 
+++rst_err:
+++	reset_control_assert(priv->rst);
++ clk_err:
++ 	clk_disable_unprepare(priv->clk);
++ 	return ret;
++@@ -111,6 +126,7 @@ static void ci_hdrc_usb2_remove(struct platform_device *pdev)
++ 
++ 	pm_runtime_disable(&pdev->dev);
++ 	ci_hdrc_remove_device(priv->ci_pdev);
+++	reset_control_assert(priv->rst);
++ 	clk_disable_unprepare(priv->clk);
++ }
++ 
++-- 
++2.56.1
++

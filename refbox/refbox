@@ -1,0 +1,300 @@
+#!/bin/sh
+# refbox - WiFi reference-peer fixture for the TETRA (OpenWrt/busybox ash).
+# MVP: radios addressed by bus (wmac = AR9340 AHB 2.4 GHz, pcie = AR9580 5 GHz),
+# so phy numbering (which flips between boots) never matters.
+# Usage:
+#   refbox radios
+#   refbox ap   <wmac|pcie> <ssid> <chan> [psk]   # hostapd + subnet/DHCP/ssh/iperf3
+#       env: REFBOX_SEC=psk|sae|mixed|owe|open|eap (radius=internal | radius=<ip:port> radius_secret=<s>), REFBOX_PMF=1 (required) | opt (optional), REFBOX_CC=<country, default MA>
+#       subnets: wmac 10.20.0.0/24, pcie 10.21.0.0/24
+#   refbox mon  <wmac|pcie> <chan>                # monitor VAP "mon-<radio>"
+#   refbox capture <iface> <host:port> [snaplen]  # raw pcap over TCP
+#   refbox snapshot <dir>                         # before/after state dump
+#   refbox apply <scenario-file>                  # atomic: stop, apply, verify, snapshot, manifest, rollback on failure
+#   refbox netem <iface> <clean|wan-50ms|lossy-1pct|lossy-5pct|reorder|cellular|bufferbloat|show>
+#   refbox sta <radio> <ssid> [psk=..] [sec=..] [pmf=..] [4addr=1] | ibss <radio> <ssid> <chan> | mesh <radio> <id> <chan> [psk=..]
+#   scenario lines: sta/ibss/mesh/netem take the same arguments as the subcommands; ap accepts wds=1 ht=20|40+|40-
+#   refbox stop
+set -e
+RUN=/tmp/refbox; mkdir -p "$RUN"
+
+phy_of() {  # $1 = wmac|pcie
+	for p in /sys/class/ieee80211/phy*; do
+		d=$(readlink -f "$p/device")
+		case "$1:$d" in
+		wmac:*wmac*) echo "${p##*/}"; return ;;
+		pcie:*/pci[0-9]*) echo "${p##*/}"; return ;;
+		esac
+	done
+	echo "no such radio: $1" >&2; return 1
+}
+
+net_of() { case "$1" in wmac) echo 10.20.0 ;; pcie) echo 10.21.0 ;; esac; }
+
+freq_of() { # 2.4 GHz chans 1-14, else 5 GHz
+	if [ "$1" -le 14 ]; then echo $((2407 + $1 * 5)); else echo $((5000 + $1 * 5)); fi
+}
+
+quiesce() { # stop netifd-managed wifi once; kill only this radio's previous hostapd
+	wifi down 2>/dev/null || true
+	# SIGKILL: the OpenWrt snapshot hostapd segfaults on SIGTERM (noise in dmesg); we delete the iface anyway
+	[ -f "$RUN/hostapd-$1.pid" ] && kill -KILL "$(cat "$RUN/hostapd-$1.pid")" 2>/dev/null || true
+	sleep 1
+}
+
+cmd_radios() {
+	for r in wmac pcie; do
+		p=$(phy_of $r 2>/dev/null) || continue
+		echo "$r -> $p ($(iw phy $p info | awk '/Bands:/{b=1} b&&/Band [0-9]/{printf "%s ", $0} END{print ""}'))"
+	done
+}
+
+cmd_ap() {
+	r=$1; ssid=$2; ch=$3; psk=$4; p=$(phy_of "$r"); ifc="ap-$r"
+	quiesce "$r"
+	iw dev "$ifc" del 2>/dev/null || true
+	iw phy "$p" interface add "$ifc" type __ap
+	hw=a; [ "$ch" -le 14 ] && hw=g
+	{
+		echo "interface=$ifc"; echo "driver=nl80211"; echo "ssid=$ssid"
+		echo "hw_mode=$hw"; echo "channel=$ch"; echo "wmm_enabled=1"; echo "country_code=${REFBOX_CC:-MA}"; echo "ieee80211d=1"
+		echo "ieee80211n=1"
+		case "${REFBOX_HT:-20}" in 40+) echo "ht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]" ;; 40-) echo "ht_capab=[HT40-][SHORT-GI-20][SHORT-GI-40]" ;; *) echo "ht_capab=[SHORT-GI-20]" ;; esac
+		[ "${REFBOX_WDS:-0}" = 1 ] && echo "wds_sta=1"
+		echo "ctrl_interface=/var/run/hostapd"
+		case "${REFBOX_SEC:-psk}" in
+		sae)   echo "wpa=2"; echo "wpa_key_mgmt=SAE"; echo "rsn_pairwise=CCMP"
+		       echo "sae_password=$psk"; echo "ieee80211w=2"; echo "sae_require_mfp=1" ;;
+		mixed) echo "wpa=2"; echo "wpa_key_mgmt=WPA-PSK SAE"; echo "rsn_pairwise=CCMP"
+		       echo "wpa_passphrase=$psk"; echo "sae_password=$psk"; echo "ieee80211w=1" ;;
+		owe)   echo "wpa=2"; echo "wpa_key_mgmt=OWE"; echo "rsn_pairwise=CCMP"; echo "ieee80211w=2" ;;
+		open)  : ;;
+		eap)   echo "wpa=2"; echo "wpa_key_mgmt=WPA-EAP"; echo "rsn_pairwise=CCMP"; echo "ieee8021x=1"
+		       echo "nas_identifier=refbox-$r"
+		       case "${REFBOX_PMF:-0}" in 1) echo "ieee80211w=2" ;; opt) echo "ieee80211w=1" ;; esac
+		       if [ "${REFBOX_RADIUS:-internal}" = internal ]; then
+		           # built-in EAP server: files pushed by ext/eap/deploy-internal.sh (RAM only, not in the image)
+		           echo "eap_server=1"; echo "eap_user_file=/etc/refbox/eap/hostapd.eap_user"
+		           echo "ca_cert=/etc/refbox/eap/ca.crt"; echo "server_cert=/etc/refbox/eap/server.crt"
+		           echo "private_key=/etc/refbox/eap/server.key"
+		       else
+		           echo "auth_server_addr=${REFBOX_RADIUS%%:*}"; echo "auth_server_port=${REFBOX_RADIUS#*:}"
+		           echo "auth_server_shared_secret=$REFBOX_RSECRET"
+		       fi ;;
+		psk)
+			if [ -n "$psk" ]; then
+				echo "wpa=2"; echo "wpa_key_mgmt=WPA-PSK"; echo "rsn_pairwise=CCMP"
+				echo "wpa_passphrase=$psk"
+				if [ "${REFBOX_PMF:-0}" = 1 ]; then
+					echo "ieee80211w=2"; echo "wpa_key_mgmt=WPA-PSK WPA-PSK-SHA256"
+				elif [ "${REFBOX_PMF:-0}" = opt ]; then
+					echo "ieee80211w=1"; echo "wpa_key_mgmt=WPA-PSK WPA-PSK-SHA256"
+				fi
+			fi ;;
+		esac
+	} > "$RUN/hostapd-$r.conf"
+	hostapd -B -d -t -f "$RUN/hostapd-$r.log" -P "$RUN/hostapd-$r.pid" "$RUN/hostapd-$r.conf"
+	# per-radio lab subnet: address, DHCP, iperf3 (main dropbear already listens on all interfaces)
+	n=$(net_of "$r")
+	ip addr flush dev "$ifc" 2>/dev/null || true
+	ip addr add "$n.1/24" dev "$ifc"; ip link set "$ifc" up
+	cat > "$RUN/dnsmasq-$r.conf" <<EOC
+interface=$ifc
+bind-interfaces
+port=0
+dhcp-range=$n.100,$n.150,12h
+dhcp-leasefile=$RUN/dnsmasq-$r.leases
+pid-file=$RUN/dnsmasq-$r.pid
+EOC
+	dnsmasq -C "$RUN/dnsmasq-$r.conf"
+	pgrep iperf3 >/dev/null || iperf3 -s -D
+}
+
+cmd_mon() {
+	r=$1; ch=$2; p=$(phy_of "$r"); ifc="mon-$r"
+	iw dev "$ifc" del 2>/dev/null || true
+	iw phy "$p" interface add "$ifc" type monitor flags otherbss fcsfail
+	ip link set "$ifc" up
+	# fails with EBUSY when an AP VAP already owns the channel on this phy: monitor then follows it
+	iw dev "$ifc" set freq "$(freq_of "$ch")" 2>/dev/null || true
+}
+
+cmd_capture() {
+	ifc=$1; dst=$2; snap=${3:-256}
+	host=${dst%:*}; port=${dst#*:}
+	tcpdump -i "$ifc" -U -s "$snap" -w - 2>"$RUN/tcpdump-$ifc.log" | socat -u - "TCP:$host:$port" &
+	echo $! > "$RUN/capture-$ifc.pid"
+}
+
+cmd_snapshot() {
+	d=$1; mkdir -p "$d"
+	{ date -u +%FT%TZ; uname -a; cat /proc/uptime; } > "$d/host.txt"
+	iw dev > "$d/iw-dev.txt" 2>&1
+	for p in /sys/class/ieee80211/phy*; do
+		iw phy "${p##*/}" info > "$d/iw-${p##*/}.txt" 2>&1
+	done
+	for i in $(iw dev | awk '$1=="Interface"{print $2}'); do
+		iw dev "$i" survey dump > "$d/survey-$i.txt" 2>&1 || true
+		iw dev "$i" station dump > "$d/stations-$i.txt" 2>&1 || true
+	done
+	tc -s qdisc > "$d/tc.txt" 2>&1 || true
+	dmesg | tail -200 > "$d/dmesg.txt"
+	cat "$RUN"/tcpdump-*.log > "$d/tcpdump-drops.txt" 2>/dev/null || true
+}
+
+cmd_stop() {
+	local f i
+	for f in "$RUN"/*.pid; do [ -f "$f" ] || continue; case "$f" in */hostapd-*) sig=KILL ;; *) sig=TERM ;; esac; kill -$sig "$(cat "$f")" 2>/dev/null; rm -f "$f"; done
+	for i in $(iw dev | awk '$1=="Interface"&&($2 ~ /^(ap|mon|sta|ibss|mesh)-/){print $2}'); do iw dev "$i" del; done
+}
+
+# ---- link impairment (egress of <iface>; use on ap-* for downlink, sta-* for uplink) ----------
+# profiles: clean wan-50ms lossy-1pct lossy-5pct bufferbloat cellular reorder
+cmd_netem() {
+	ifc=$1; prof=${2:-show}
+	case "$prof" in
+	show) tc -s qdisc show dev "$ifc"; return ;;
+	clean) tc qdisc del dev "$ifc" root 2>/dev/null; return 0 ;;
+	esac
+	case "$prof" in
+	wan-50ms)    q="netem delay 50ms 5ms" ;;
+	lossy-1pct)  q="netem loss 1%" ;;
+	lossy-5pct)  q="netem loss 5%" ;;
+	reorder)     q="netem delay 20ms reorder 25% 50%" ;;
+	cellular)    q="netem delay 80ms 30ms loss 0.5% rate 20mbit" ;;
+	bufferbloat) tc qdisc replace dev "$ifc" root tbf rate 10mbit burst 32kbit latency 400ms; return ;;
+	*) echo "unknown netem profile: $prof" >&2; return 1 ;;
+	esac
+	tc qdisc replace dev "$ifc" root $q
+}
+
+# ---- station / IBSS / mesh / WDS modes -------------------------------------------------------
+# sta <radio> <ssid> [psk=<p>] [sec=psk|sae|owe|open] [pmf=0|opt|1] [4addr=1]  -> sta-<radio> + DHCP
+cmd_sta() {
+	r=$1; ssid=$2; psk=; sec=psk; pmf=0; a4=0
+	shift 2
+	for kv in "$@"; do case "$kv" in psk=*) psk=${kv#psk=} ;; sec=*) sec=${kv#sec=} ;; pmf=*) pmf=${kv#pmf=} ;; 4addr=*) a4=${kv#4addr=} ;; esac; done
+	p=$(phy_of "$r"); ifc="sta-$r"
+	quiesce "$r"; iw dev "$ifc" del 2>/dev/null || true
+	iw phy "$p" interface add "$ifc" type managed
+	[ "$a4" = 1 ] && iw dev "$ifc" set 4addr on
+	{
+		echo "ctrl_interface=/var/run/wpa_supplicant"; echo "country=${REFBOX_CC:-MA}"
+		echo "network={"; echo "  ssid=\"$ssid\""
+		case "$sec" in
+		psk)  echo "  key_mgmt=WPA-PSK"; echo "  psk=\"$psk\"" ;;
+		sae)  echo "  key_mgmt=SAE"; echo "  sae_password=\"$psk\""; echo "  ieee80211w=2" ;;
+		owe)  echo "  key_mgmt=OWE"; echo "  ieee80211w=2" ;;
+		open) echo "  key_mgmt=NONE" ;;
+		esac
+		case "$pmf" in 1) echo "  ieee80211w=2" ;; opt) echo "  ieee80211w=1" ;; esac
+		echo "}"
+	} > "$RUN/wpa-$r.conf"
+	ip link set "$ifc" up
+	wpa_supplicant -B -i "$ifc" -c "$RUN/wpa-$r.conf" -P "$RUN/wpa-$r.pid"
+	n=0; while [ $n -lt 20 ]; do
+		wpa_cli -p /var/run/wpa_supplicant -i "$ifc" status 2>/dev/null | grep -q wpa_state=COMPLETED && break
+		sleep 1; n=$((n+1))
+	done
+	wpa_cli -p /var/run/wpa_supplicant -i "$ifc" status 2>/dev/null | grep -q wpa_state=COMPLETED || { echo "$ifc: not associated" >&2; return 1; }
+	udhcpc -i "$ifc" -n -q -p "$RUN/udhcpc-$r.pid" >/dev/null 2>&1 || true
+}
+
+# ibss <radio> <ssid> <chan> [width=HT20]   (no WPA in IBSS here; HT-IBSS support varies)
+cmd_ibss() {
+	r=$1; ssid=$2; ch=$3; w=${4:-HT20}; p=$(phy_of "$r"); ifc="ibss-$r"
+	quiesce "$r"; iw dev "$ifc" del 2>/dev/null || true
+	iw phy "$p" interface add "$ifc" type ibss
+	ip link set "$ifc" up; ip addr add "$(net_of "$r").2/24" dev "$ifc"
+	iw dev "$ifc" ibss join "$ssid" "$(freq_of "$ch")" "${w#width=}"
+}
+
+# mesh <radio> <meshid> <chan> [psk=<p>]   open mesh via iw; SAE mesh via wpa_supplicant when psk is given
+cmd_mesh() {
+	r=$1; id=$2; ch=$3; psk=; shift 3
+	for kv in "$@"; do case "$kv" in psk=*) psk=${kv#psk=} ;; esac; done
+	p=$(phy_of "$r"); ifc="mesh-$r"
+	quiesce "$r"; iw dev "$ifc" del 2>/dev/null || true
+	iw phy "$p" interface add "$ifc" type mp mesh_id "$id"
+	ip link set "$ifc" up; ip addr add "$(net_of "$r").3/24" dev "$ifc"
+	if [ -z "$psk" ]; then
+		iw dev "$ifc" mesh join "$id" freq "$(freq_of "$ch")" HT20
+	else
+		{ echo "ctrl_interface=/var/run/wpa_supplicant"; echo "country=${REFBOX_CC:-MA}"; echo "network={"; echo "  ssid=\"$id\""
+		  echo "  mode=5"; echo "  frequency=$(freq_of "$ch")"; echo "  key_mgmt=SAE"; echo "  sae_password=\"$psk\""; echo "  ieee80211w=2"; echo "}"; } > "$RUN/wpa-mesh-$r.conf"
+		wpa_supplicant -B -i "$ifc" -c "$RUN/wpa-mesh-$r.conf" -P "$RUN/wpa-mesh-$r.pid"
+	fi
+}
+
+# ---- scenarios -------------------------------------------------------------
+# Scenario file: one directive per line, '#' comments.
+#   name <id>                      country <CC>
+#   ap <wmac|pcie> <ssid> <chan> [psk=<p>] [pmf=0|opt|1] [sec=psk|sae|mixed|owe|open]
+#   mon <wmac|pcie> <chan>         capture <iface> <host:port> [snaplen]
+cmd_apply() {
+	scn=$1; [ -f "$scn" ] || { echo "no scenario $scn" >&2; return 1; }
+	name=$(awk '$1=="name"{print $2}' "$scn"); name=${name:-$(basename "$scn")}
+	run="$RUN/runs/$(date -u +%Y%m%dT%H%M%SZ)-$name"; mkdir -p "$run"
+	cp "$scn" "$run/scenario"; sha=$(sha256sum "$scn" | cut -d" " -f1)
+	cmd_snapshot "$run/before"
+	prev=$RUN/current.scenario
+	if ! apply_lines "$scn" "$run/apply.log"; then
+		echo "apply failed, rolling back" >&2
+		cmd_stop 2>/dev/null || true
+		[ -f "$prev" ] && apply_lines "$prev" "$run/rollback.log" || true
+		echo failed > "$run/status"; return 1
+	fi
+	cp "$scn" "$prev"; echo ok > "$run/status"
+	sleep 3; cmd_snapshot "$run/after"
+	write_manifest "$run" "$name" "$sha"
+	echo "$run"
+}
+
+apply_lines() { # $1 file $2 log ; returns non-zero on first failing directive
+	cmd_stop 2>/dev/null || true
+	cc=$(awk '$1=="country"{print $2}' "$1"); [ -n "$cc" ] && { iw reg set "$cc"; sleep 2; }
+	while read -r d a b c rest; do
+		case "$d" in ''|\#*|name|country) continue ;; esac
+		pmf=0; psk=; sec=psk; wds=0; radius=internal; rsec=; ht=20
+		for kv in $rest $c; do case "$kv" in psk=*) psk=${kv#psk=} ;; pmf=*) pmf=${kv#pmf=} ;; sec=*) sec=${kv#sec=} ;; wds=*) wds=${kv#wds=} ;; ht=*) ht=${kv#ht=} ;; radius=*) radius=${kv#radius=} ;; radius_secret=*) rsec=${kv#radius_secret=} ;; esac; done
+		case "$d" in
+		ap)  REFBOX_CC=${cc:-MA} REFBOX_PMF=$pmf REFBOX_SEC=$sec REFBOX_WDS=$wds REFBOX_HT=$ht REFBOX_RADIUS=$radius REFBOX_RSECRET=$rsec cmd_ap "$a" "$b" "${c%%=*}" "$psk" >>"$2" 2>&1 ;;
+		mon) cmd_mon "$a" "$b" >>"$2" 2>&1 ;;
+		capture) cmd_capture "$a" "$b" "$c" >>"$2" 2>&1 ;;
+		sta)  cmd_sta "$a" "$b" $c $rest >>"$2" 2>&1 ;;
+		ibss) cmd_ibss "$a" "$b" "$c" $rest >>"$2" 2>&1 ;;
+		mesh) cmd_mesh "$a" "$b" $c $rest >>"$2" 2>&1 ;;
+		netem) cmd_netem "$a" "$b" >>"$2" 2>&1 ;;
+		*) echo "unknown directive: $d" >>"$2"; return 1 ;;
+		esac || return 1
+	done < "$1"
+	# verify every ap really came up
+	for i in $(awk '$1=="ap"{print "ap-"$2}' "$1"); do
+		iw dev "$i" info 2>/dev/null | grep -q "type AP" || { echo "$i missing" >>"$2"; return 1; }
+		hostapd_cli -p /var/run/hostapd -i "$i" status 2>/dev/null | grep -q "state=ENABLED" || { echo "$i not ENABLED" >>"$2"; return 1; }
+	done
+}
+
+write_manifest() { # $1 run dir, $2 name, $3 scenario sha
+	{
+	printf '{\n'
+	printf '  "name": "%s",\n  "scenario_sha256": "%s",\n' "$2" "$3"
+	printf '  "time_utc": "%s",\n  "kernel": "%s",\n' "$(date -u +%FT%TZ)" "$(uname -r)"
+	printf '  "hostapd": "%s",\n' "$(hostapd -v 2>&1 | head -1)"
+	printf '  "country": "%s",\n' "$(iw reg get | awk '/^country/{print $2; exit}' | tr -d :)"
+	printf '  "uptime_s": %s,\n' "$(cut -d. -f1 /proc/uptime)"
+	cap=down; for pf in "$RUN"/capture-*.pid; do [ -f "$pf" ] && kill -0 "$(cat "$pf")" 2>/dev/null && cap=up; done
+	printf '  "capture": "%s",\n' "$cap"
+	printf '  "tcpdump_drops": "%s",\n' "$(grep -h "dropped" "$RUN"/tcpdump-*.log 2>/dev/null | tr -d '\n')"
+	printf '  "radios": {\n'
+	first=1
+	for r in wmac pcie; do p=$(phy_of $r 2>/dev/null) || continue
+		[ $first = 1 ] || printf ',\n'; first=0
+		printf '    "%s": {"phy": "%s", "channels_enabled": "%s"}' "$r" "$p" "$(iw phy "$p" channels 2>/dev/null | grep -c 'MHz \[' )"
+	done
+	printf '\n  }\n}\n'
+	} > "$1/manifest.json"
+}
+
+c=$1; shift
+"cmd_$c" "$@"

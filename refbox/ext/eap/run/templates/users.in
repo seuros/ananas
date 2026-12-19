@@ -1,0 +1,20 @@
+# refbox EAP users (rendered to run/raddb/users; the files module is pointed
+# here by run-radiusd.sh).
+#
+# Passwords are generated once into run/passwords and reused on later start-ups.
+# "Cleartext-Password :=" is deliberate: MSCHAPv2 needs the NT hash, TTLS-PAP
+# needs the cleartext, and both are derived from this value.
+
+"peapuser"	Cleartext-Password := "@PEAPPASS@"
+		Reply-Message := "refbox PEAP-MSCHAPv2"
+
+"ttlsuser"	Cleartext-Password := "@TTLSPASS@"
+		Reply-Message := "refbox TTLS-PAP"
+
+# Default deny. Requests for any other name are rejected, so a typo cannot
+# authenticate. The outer EAP exchange is answered by the eap module first and
+# never reaches this DEFAULT.
+# EAP-TLS identities (dev-tls, dev-revoked, ...) are authorized by their certificate inside the TLS
+# handshake, so a blanket reject must not hit EAP requests; everything else unknown is rejected.
+DEFAULT		EAP-Message !* ANY, Auth-Type := Reject
+		Reply-Message := "refbox: unknown user"

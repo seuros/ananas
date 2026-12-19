@@ -1,0 +1,38 @@
+From 88474457d6730876e99cfc80543bccf56efe9f2c Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 09:00:41 +0000
+Subject: [PATCH 30/41] bringup: 710-net-use-downstream-ag71xx.patch
+
+---
+ drivers/net/ethernet/atheros/Kconfig  | 2 ++
+ drivers/net/ethernet/atheros/Makefile | 1 +
+ 2 files changed, 3 insertions(+)
+
+diff --git a/drivers/net/ethernet/atheros/Kconfig b/drivers/net/ethernet/atheros/Kconfig
+index bec5cdf8d1da..eb073f5e6e58 100644
+--- a/drivers/net/ethernet/atheros/Kconfig
++++ b/drivers/net/ethernet/atheros/Kconfig
+@@ -26,6 +26,8 @@ config AG71XX
+ 	  If you wish to compile a kernel for AR7XXX/91XXX and enable
+ 	  ethernet support, then you should always answer Y to this.
+ 
++source "drivers/net/ethernet/atheros/ag71xx/Kconfig"
++
+ config ATL2
+ 	tristate "Atheros L2 Fast Ethernet support"
+ 	depends on PCI
+diff --git a/drivers/net/ethernet/atheros/Makefile b/drivers/net/ethernet/atheros/Makefile
+index aca696cb6425..5ef404b5e775 100644
+--- a/drivers/net/ethernet/atheros/Makefile
++++ b/drivers/net/ethernet/atheros/Makefile
+@@ -4,6 +4,7 @@
+ #
+ 
+ obj-$(CONFIG_AG71XX) += ag71xx.o
++obj-$(CONFIG_AG71XX_LEGACY) += ag71xx/
+ obj-$(CONFIG_ATL1) += atlx/
+ obj-$(CONFIG_ATL2) += atlx/
+ obj-$(CONFIG_ATL1E) += atl1e/
+-- 
+2.56.1
+

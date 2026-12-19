@@ -1,0 +1,89 @@
+From 6c6e5149c60eb413318a4007f03769b47c877857 Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Thu, 10 Dec 2026 08:32:30 +0000
+Subject: [PATCH 04/41] usb: chipidea: add support for big-endian controllers
+
+The host glue never sets big_endian_mmio or big_endian_desc on the
+embedded EHCI instance, so ci_hdrc cannot drive a big-endian controller
+such as the one in the AR9340: descriptors are read byte-swapped, and
+tdi_reset() does not set the endianness select bit in USBMODE, which
+leaves the data buffers swapped as well.
+
+Parse the "big-endian", "big-endian-regs" and "big-endian-desc"
+properties, as the generic EHCI platform driver does, and pass them on
+to the EHCI core through two new platform data flags.
+
+The EHCI core compiles the big-endian handling out unless
+USB_EHCI_BIG_ENDIAN_DESC and USB_EHCI_BIG_ENDIAN_MMIO are enabled, so
+select them from USB_CHIPIDEA_HOST on big-endian CPUs. Behaviour is
+unchanged unless one of the properties is present.
+
+Signed-off-by: Abdelkader Boudih <openwrt@seuros.com>
+---
+ drivers/usb/chipidea/Kconfig | 2 ++
+ drivers/usb/chipidea/core.c  | 8 ++++++++
+ drivers/usb/chipidea/host.c  | 2 ++
+ include/linux/usb/chipidea.h | 2 ++
+ 4 files changed, 14 insertions(+)
+
+diff --git a/drivers/usb/chipidea/Kconfig b/drivers/usb/chipidea/Kconfig
+index bab45bc62361..11ae2259bb42 100644
+--- a/drivers/usb/chipidea/Kconfig
++++ b/drivers/usb/chipidea/Kconfig
+@@ -29,6 +29,8 @@ config USB_CHIPIDEA_HOST
+ 	bool "ChipIdea host controller"
+ 	depends on USB_EHCI_HCD
+ 	select USB_EHCI_ROOT_HUB_TT
++	select USB_EHCI_BIG_ENDIAN_DESC if CPU_BIG_ENDIAN
++	select USB_EHCI_BIG_ENDIAN_MMIO if CPU_BIG_ENDIAN
+ 	help
+ 	  Say Y here to enable host controller functionality of the
+ 	  ChipIdea driver.
+diff --git a/drivers/usb/chipidea/core.c b/drivers/usb/chipidea/core.c
+index 1f7c73fdc74b..8bc91fd4abb9 100644
+--- a/drivers/usb/chipidea/core.c
++++ b/drivers/usb/chipidea/core.c
+@@ -744,6 +744,14 @@ static int ci_get_platdata(struct device *dev,
+ 	if (of_property_read_bool(dev->of_node, "non-zero-ttctrl-ttha"))
+ 		platdata->flags |= CI_HDRC_SET_NON_ZERO_TTHA;
+ 
++	if (of_property_read_bool(dev->of_node, "big-endian-desc") ||
++	    of_property_read_bool(dev->of_node, "big-endian"))
++		platdata->flags |= CI_HDRC_BIG_ENDIAN_DESC;
++
++	if (of_property_read_bool(dev->of_node, "big-endian-regs") ||
++	    of_property_read_bool(dev->of_node, "big-endian"))
++		platdata->flags |= CI_HDRC_BIG_ENDIAN_MMIO;
++
+ 	ext_id = ERR_PTR(-ENODEV);
+ 	ext_vbus = ERR_PTR(-ENODEV);
+ 	if (of_property_present(dev->of_node, "extcon")) {
+diff --git a/drivers/usb/chipidea/host.c b/drivers/usb/chipidea/host.c
+index 3862aebccb23..2612213d24a5 100644
+--- a/drivers/usb/chipidea/host.c
++++ b/drivers/usb/chipidea/host.c
+@@ -152,6 +152,8 @@ static int host_start(struct ci_hdrc *ci)
+ 	ehci->has_tdi_phy_lpm = ci->hw_bank.lpm;
+ 	ehci->imx28_write_fix = ci->imx28_write_fix;
+ 	ehci->has_ci_pec_bug = ci->has_portsc_pec_bug;
++	ehci->big_endian_desc = !!(ci->platdata->flags & CI_HDRC_BIG_ENDIAN_DESC);
++	ehci->big_endian_mmio = !!(ci->platdata->flags & CI_HDRC_BIG_ENDIAN_MMIO);
+ 
+ 	priv = (struct ehci_ci_priv *)ehci->priv;
+ 	priv->reg_vbus = NULL;
+diff --git a/include/linux/usb/chipidea.h b/include/linux/usb/chipidea.h
+index c6451191d2de..7b195eb23754 100644
+--- a/include/linux/usb/chipidea.h
++++ b/include/linux/usb/chipidea.h
+@@ -67,6 +67,8 @@ struct ci_hdrc_platform_data {
+ #define CI_HDRC_FORCE_VBUS_ACTIVE_ALWAYS	BIT(18)
+ #define	CI_HDRC_HAS_SHORT_PKT_LIMIT	BIT(19)
+ #define	CI_HDRC_OUT_BAND_WAKEUP		BIT(20)
++#define CI_HDRC_BIG_ENDIAN_DESC		BIT(21)
++#define CI_HDRC_BIG_ENDIAN_MMIO		BIT(22)
+ 	enum usb_dr_mode	dr_mode;
+ #define CI_HDRC_CONTROLLER_RESET_EVENT		0
+ #define CI_HDRC_CONTROLLER_STOPPED_EVENT	1
+-- 
+2.56.1
+

@@ -1,0 +1,60 @@
+# hostapd.conf lines for a WPA2-Enterprise (WPA-EAP) VAP against the
+# refbox workstation RADIUS server.
+#
+# This is a REFERENCE SNIPPET, not a file hostapd reads directly: `refbox ap`
+# builds its own hostapd.conf from a scenario directive (see DIRECTIVES.md and
+# refbox command `cmd_ap`). Use these lines to extend cmd_ap with a sec=eap
+# branch, or to hand-write a test config on the board.
+#
+# Placeholders:
+#   @RADIUS_IP@      workstation LAN address, 192.168.3.44 in this lab
+#   @AUTH_PORT@      18120 (refbox private auth port; 1812 is the system one)
+#   @ACCT_PORT@      18121 (only used if acct_server lines are uncommented)
+#   @RADIUS_SECRET@  contents of refbox/ext/eap/run/secret
+#
+# Security model: WPA2-Enterprise = CCMP + 802.1X. PMF is optional here
+# (ieee80211w=1); the FreeBSD dev will want a second scenario with ieee80211w=2
+# to exercise PMF-required EAP reauth. WPA3-Enterprise (GCMP-256) is out of
+# scope for this board's ath9k driver.
+
+wpa=2
+wpa_key_mgmt=WPA-EAP
+rsn_pairwise=CCMP
+
+# PMF. 1 = capable/optional, 2 = required. EAP + PMF-required is a valid,
+# stricter scenario (many supplicants do 802.11w with EAP); keep both variants.
+ieee80211w=1
+
+# 802.1X / RADIUS. hostapd sends auth requests from the board's wired IP;
+# the RADIUS clients.conf authorizes 192.168.3.240.
+ieee8021x=1
+auth_server_addr=@RADIUS_IP@
+auth_server_port=@AUTH_PORT@
+auth_server_shared_secret=@RADIUS_SECRET@
+
+# Optional accounting (UDP 18121). Uncomment only if the RADIUS acct listener
+# is reachable; an unreachable acct server does not break authentication but
+# makes the log noisy and the capture incomplete.
+#acct_server_addr=@RADIUS_IP@
+#acct_server_port=@ACCT_PORT@
+#acct_server_shared_secret=@RADIUS_SECRET@
+
+# NAS-Identifier shows up in the FreeRADIUS log and in radsniff/tshark; set it
+# per radio so a dual-AP capture is unambiguous.
+nas_identifier=refbox-@RADIO@
+
+# Retries/timeouts. Defaults (2 retries, 5 s) are fine for a wired link; raise
+# auth_server_timeout to 10 when a FreeBSD client is deliberately slow to
+# respond to the first EAP-Request/Identity.
+auth_server_timeout=5
+auth_server_retry=2
+
+# Optional: separate the 802.1X control port from the bridge, one VLAN per
+# radio, so a client that fails EAP lands on a quarantine net instead of the
+# lab subnet. Uncomment to test EAPOL-Success/port-authorization handling.
+#dynamic_vlan=1
+#vlan_file=/etc/hostapd/vlan.conf
+
+# Optional RADIUS request/response cache for EAP re-auth; harmless, and it
+# makes the on-air EAPOL-Start -> EAP-Request/Identity timing stable.
+#eap_reauth_period=0

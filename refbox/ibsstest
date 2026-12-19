@@ -1,0 +1,14 @@
+#!/bin/bash
+# Workstation side: IBSS interop test, TETRA <-> wlo1 (2.4 GHz ch6 HT20). Stops the board's wmac AP for the duration,
+# then ALWAYS restores wlo1 (managed, NoNetwork) and re-applies the lab scenario. Needs passwordless sudo for ip/iw/nmcli.
+B="timeout 60 ssh -o ControlPath=none -o BatchMode=yes -o LogLevel=ERROR root@192.168.3.240"
+restore() { sudo -n ip link set wlo1 down 2>/dev/null; sudo -n iw dev wlo1 ibss leave 2>/dev/null; sudo -n iw dev wlo1 set type managed; sudo -n nmcli dev set wlo1 managed yes; sudo -n ip addr flush dev wlo1; nmcli con up NoNetwork >/dev/null 2>&1
+  $B 'iw dev ibss-wmac del 2>/dev/null; refbox apply /etc/refbox/scenarios/dual-ap-mon.scn' </dev/null >/dev/null 2>&1; echo "restored: $(nmcli -t -f NAME,DEVICE con show --active | grep wlo1)"; }
+trap restore EXIT
+$B 'refbox stop >/dev/null 2>&1; refbox ibss wmac refbox-ibss 6; sleep 2; iw dev ibss-wmac info | grep -E "type|channel|ssid"' </dev/null
+sudo -n nmcli dev set wlo1 managed no; sudo -n ip link set wlo1 down; sudo -n iw dev wlo1 set type ibss; sudo -n ip link set wlo1 up
+sudo -n iw dev wlo1 ibss join refbox-ibss 2437 HT20 2>&1; sudo -n ip addr add 10.20.0.50/24 dev wlo1; sleep 10
+echo "-- wlo1:"; iw dev wlo1 link | head -4; iw dev wlo1 station dump | grep -E "^Station|signal:|tx bitrate"
+echo "-- board peers:"; $B 'iw dev ibss-wmac station dump | grep -E "^Station|signal:|tx bitrate"' </dev/null
+echo "-- ping:"; ping -c5 -W2 -q 10.20.0.2 | tail -2
+echo "-- iperf:"; $B 'iperf3 -s -1 -D' </dev/null; sleep 1; timeout 20 iperf3 -c 10.20.0.2 -t 8 2>&1 | grep -E "receiver|error" | tail -1

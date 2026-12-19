@@ -1,0 +1,168 @@
+From fc9fa1ea2f9332092b1720c4b7fb7eca7575bf38 Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 12:34:38 +0000
+Subject: [PATCH 38/41] bringup: MIPS detect_memory_region: bypass FORTIFY
+ memcmp (reads past &detect_magic by design)
+
+---
+ arch/mips/boot/dts/qca/Makefile |  1 +
+ arch/mips/kernel/setup.c        |  2 +-
+ drivers/net/phy/Kconfig         | 52 ---------------------------------
+ drivers/net/phy/Makefile        | 10 -------
+ drivers/net/phy/ar8216.c        | 17 -----------
+ 5 files changed, 2 insertions(+), 80 deletions(-)
+
+diff --git a/arch/mips/boot/dts/qca/Makefile b/arch/mips/boot/dts/qca/Makefile
+index 6749f77068a8..ff9d1272025a 100644
+--- a/arch/mips/boot/dts/qca/Makefile
++++ b/arch/mips/boot/dts/qca/Makefile
+@@ -6,3 +6,4 @@ dtb-$(CONFIG_ATH79)			+= ar9331_dragino_ms14.dtb
+ dtb-$(CONFIG_ATH79)			+= ar9331_omega.dtb
+ dtb-$(CONFIG_ATH79)			+= ar9331_openembed_som9331_board.dtb
+ dtb-$(CONFIG_ATH79)			+= ar9331_tl_mr3020.dtb
++dtb-$(CONFIG_ATH79)			+= ar9344_hak5_pineapple-tetra.dtb
+diff --git a/arch/mips/kernel/setup.c b/arch/mips/kernel/setup.c
+index 1ae6d0c0e1d6..8c37c3089aa1 100644
+--- a/arch/mips/kernel/setup.c
++++ b/arch/mips/kernel/setup.c
+@@ -101,7 +101,7 @@ void __init detect_memory_region(phys_addr_t start, phys_addr_t sz_min, phys_add
+ 	phys_addr_t size;
+ 
+ 	for (size = sz_min; size < sz_max; size <<= 1) {
+-		if (!memcmp(dm, dm + size, sizeof(detect_magic)))
++		if (!__builtin_memcmp(dm, dm + size, sizeof(detect_magic)))
+ 			break;
+ 	}
+ 
+diff --git a/drivers/net/phy/Kconfig b/drivers/net/phy/Kconfig
+index f7ce2392630b..d4e2911ea6ce 100644
+--- a/drivers/net/phy/Kconfig
++++ b/drivers/net/phy/Kconfig
+@@ -88,13 +88,6 @@ config SWCONFIG_LEDS
+ 	bool "Switch LED trigger support"
+ 	depends on (SWCONFIG && LEDS_TRIGGERS)
+ 
+-config ADM6996_PHY
+-	tristate "Driver for ADM6996 switches"
+-	select SWCONFIG
+-	help
+-	  Currently supports the ADM6996FC and ADM6996M switches.
+-	  Support for FC is very limited.
+-
+ config AR8216_PHY
+ 	tristate "Driver for Atheros AR8216/8327 switches"
+ 	select SWCONFIG
+@@ -104,51 +97,6 @@ config AR8216_PHY_LEDS
+ 	bool "Atheros AR8216 switch LED support"
+ 	depends on (AR8216_PHY && LEDS_CLASS)
+ 
+-source "drivers/net/phy/b53/Kconfig"
+-
+-config IP17XX_PHY
+-	tristate "Driver for IC+ IP17xx switches"
+-	select SWCONFIG
+-
+-config PSB6970_PHY
+-	tristate "Lantiq XWAY Tantos (PSB6970) Ethernet switch"
+-	select SWCONFIG
+-
+-config RTL8306_PHY
+-	tristate "Driver for Realtek RTL8306S switches"
+-	select SWCONFIG
+-
+-config RTL8366_SMI
+-	tristate "Driver for the RTL8366 SMI interface"
+-	depends on GPIOLIB
+-	help
+-	  This module implements the SMI interface protocol which is used
+-	  by some RTL8366 ethernet switch devices via the generic GPIO API.
+-
+-if RTL8366_SMI
+-
+-config RTL8366_SMI_DEBUG_FS
+-	bool "RTL8366 SMI interface debugfs support"
+-        depends on DEBUG_FS
+-        default n
+-
+-config RTL8366S_PHY
+-	tristate "Driver for the Realtek RTL8366S switch"
+-	select SWCONFIG
+-
+-config RTL8366RB_PHY
+-	tristate "Driver for the Realtek RTL8366RB switch"
+-	select SWCONFIG
+-
+-config RTL8367_PHY
+-	tristate "Driver for the Realtek RTL8367R/M switches"
+-	select SWCONFIG
+-
+-config RTL8367B_PHY
+-	tristate "Driver for the Realtek RTL8367R-VB switch"
+-	select SWCONFIG
+-
+-endif # RTL8366_SMI
+ 
+ comment "MII PHY device drivers"
+ 
+diff --git a/drivers/net/phy/Makefile b/drivers/net/phy/Makefile
+index 00545dda3c25..2f4b58eed4a1 100644
+--- a/drivers/net/phy/Makefile
++++ b/drivers/net/phy/Makefile
+@@ -22,19 +22,9 @@ obj-$(CONFIG_PHYLIB)		+= mdio_devres.o
+ obj-$(CONFIG_PHY_PACKAGE)	+= phy_package.o
+ 
+ obj-$(CONFIG_SWCONFIG)		+= swconfig.o
+-obj-$(CONFIG_ADM6996_PHY)	+= adm6996.o
+ obj-$(CONFIG_AR8216_PHY)	+= ar8xxx.o
+ ar8xxx-y			+= ar8216.o
+ ar8xxx-y			+= ar8327.o
+-obj-$(CONFIG_SWCONFIG_B53)	+= b53/
+-obj-$(CONFIG_IP17XX_PHY)	+= ip17xx.o
+-obj-$(CONFIG_PSB6970_PHY)	+= psb6970.o
+-obj-$(CONFIG_RTL8306_PHY)	+= rtl8306.o
+-obj-$(CONFIG_RTL8366_SMI)	+= rtl8366_smi.o
+-obj-$(CONFIG_RTL8366S_PHY)	+= rtl8366s.o
+-obj-$(CONFIG_RTL8366RB_PHY)	+= rtl8366rb.o
+-obj-$(CONFIG_RTL8367_PHY)	+= rtl8367.o
+-obj-$(CONFIG_RTL8367B_PHY)	+= rtl8367b.o
+ 
+ obj-$(CONFIG_NETWORK_PHY_TIMESTAMPING) += mii_timestamper.o
+ 
+diff --git a/drivers/net/phy/ar8216.c b/drivers/net/phy/ar8216.c
+index b5716fe5fa16..a1c84df0f846 100644
+--- a/drivers/net/phy/ar8216.c
++++ b/drivers/net/phy/ar8216.c
+@@ -2685,22 +2685,6 @@ ar8xxx_phy_probe(struct phy_device *phydev)
+ 	return ret;
+ }
+ 
+-static void
+-ar8xxx_phy_detach(struct phy_device *phydev)
+-{
+-	struct net_device *dev = phydev->attached_dev;
+-
+-	if (!dev)
+-		return;
+-
+-#ifdef CONFIG_ETHERNET_PACKET_MANGLE
+-	dev->phy_ptr = NULL;
+-	dev->priv_flags &= ~IFF_NO_IP_ALIGN;
+-	dev->eth_mangle_rx = NULL;
+-	dev->eth_mangle_tx = NULL;
+-#endif
+-}
+-
+ static void
+ ar8xxx_phy_remove(struct phy_device *phydev)
+ {
+@@ -2733,7 +2717,6 @@ static struct phy_driver ar8xxx_phy_driver[] = {
+ 		.phy_id_mask	= 0xffff0000,
+ 		.probe		= ar8xxx_phy_probe,
+ 		.remove		= ar8xxx_phy_remove,
+-		.detach		= ar8xxx_phy_detach,
+ 		.config_init	= ar8xxx_phy_config_init,
+ 		.config_aneg	= ar8xxx_phy_config_aneg,
+ 		.read_status	= ar8xxx_phy_read_status,
+-- 
+2.56.1
+

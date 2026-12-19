@@ -1,0 +1,55 @@
+From e0a03e09ad9492ea4b5798633552784c44f7c684 Mon Sep 17 00:00:00 2001
+From: Abdelkader Boudih <openwrt@seuros.com>
+Date: Fri, 11 Dec 2026 09:00:39 +0000
+Subject: [PATCH 19/41] bringup:
+ 356-watchdog-ath79_wdt-depend-on-OF-and-allow-COMPILE_TEST.patch
+
+---
+ drivers/watchdog/Kconfig     | 3 ++-
+ drivers/watchdog/ath79_wdt.c | 4 +---
+ 2 files changed, 3 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/watchdog/Kconfig b/drivers/watchdog/Kconfig
+index f7d0a0c2c0ef..eaad127cd490 100644
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -1825,7 +1825,8 @@ config M54xx_WATCHDOG
+ 
+ config ATH79_WDT
+ 	tristate "Atheros AR71XX/AR724X/AR913X hardware watchdog"
+-	depends on ATH79 || (ARM && COMPILE_TEST)
++	depends on ATH79 || COMPILE_TEST
++	depends on OF
+ 	help
+ 	  Hardware driver for the built-in watchdog timer on the Atheros
+ 	  AR71XX/AR724X/AR913X SoCs.
+diff --git a/drivers/watchdog/ath79_wdt.c b/drivers/watchdog/ath79_wdt.c
+index 02783c1ec526..3c04fcd96beb 100644
+--- a/drivers/watchdog/ath79_wdt.c
++++ b/drivers/watchdog/ath79_wdt.c
+@@ -296,13 +296,11 @@ static void ath79_wdt_shutdown(struct platform_device *pdev)
+ 	ath79_wdt_disable();
+ }
+ 
+-#ifdef CONFIG_OF
+ static const struct of_device_id ath79_wdt_match[] = {
+ 	{ .compatible = "qca,ar7130-wdt" },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, ath79_wdt_match);
+-#endif
+ 
+ static struct platform_driver ath79_wdt_driver = {
+ 	.probe		= ath79_wdt_probe,
+@@ -310,7 +308,7 @@ static struct platform_driver ath79_wdt_driver = {
+ 	.shutdown	= ath79_wdt_shutdown,
+ 	.driver		= {
+ 		.name	= DRIVER_NAME,
+-		.of_match_table = of_match_ptr(ath79_wdt_match),
++		.of_match_table = ath79_wdt_match,
+ 	},
+ };
+ 
+-- 
+2.56.1
+

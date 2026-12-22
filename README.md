@@ -20,7 +20,7 @@ New kernels will not boot from the legacy U-Boot, and there is no sane in-place 
 |-----|----------|
 | `uboot-ananas/` | u-boot `main` |
 | `openwrt-ananas/` | openwrt `main` |
-| `linux-ananas/` | linux 7.4-rc4 |
+| `linux-ananas/` | linux 7.4 |
 | `refbox/` | lab tooling, see `docs/RUNBOOK.md` |
 
 Each has `UPSTREAM_BASE`, `patches/`, `apply.sh`.

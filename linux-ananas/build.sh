@@ -23,7 +23,7 @@ make -C "$LINUX" -j"$(nproc)" ARCH=mips CROSS_COMPILE=mips-openwrt-linux-musl- O
 mips-openwrt-linux-musl-objcopy -O binary -R .reginfo -R .notes -R .note -R .comment -R .mdebug -S "$O/vmlinux" "$O/vmlinux.bin"
 cat "$O/vmlinux.bin" "$O/arch/mips/boot/dts/qca/ar9344_hak5_pineapple-tetra.dtb" > "$O/vmlinux-dtb.bin"
 entry=$(readelf -h "$O/vmlinux" | awk '/Entry/{print $4}')
-mkimage -A mips -O linux -T kernel -C none -a 0x80060000 -e "$entry" -n "7.4-rc4 TETRA" \
+mkimage -A mips -O linux -T kernel -C none -a 0x80060000 -e "$entry" -n "7.4 TETRA" \
   -d "$O/vmlinux-dtb.bin" "$O/tetra-74.bin" >/dev/null
 echo "built $O/tetra-74.bin entry=$entry"
 [ -z "$TFTP" ] || { cp "$O/tetra-74.bin" "$TFTP/tetra-74.bin" 2>/dev/null || sudo cp "$O/tetra-74.bin" "$TFTP/tetra-74.bin"; echo "staged $TFTP/tetra-74.bin"; }

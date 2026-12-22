@@ -5,10 +5,10 @@ used as a clean, scriptable WiFi **reference peer** for FreeBSD driver work. Eve
 the real board unless it says "untested".
 
 ## Boot flow
-1. U-Boot 2027.01-rc4+main (SPI, `../uboot-ananas`). `bootcmd = run tftp74; run nandboot || run netboot`.
+1. U-Boot 2027.01-rc4+main (SPI, `../uboot-ananas`). `bootcmd = run tftp74; run nand74; run nandboot || run netboot`.
    `tftp74` = DHCP on `eth@0x1a000000`, then `tftpboot ${loadaddr} ${tfile}` from `${tsrv}`
-   (workstation wired address) with `${tsrv2}` as fallback, then `bootm`. NAND (old 6.18 build) is the fallback.
-2. Kernel: 7.4.0-rc4 (`../linux-ananas`), a uImage with appended DTB and an embedded OpenWrt initramfs.
+   (workstation wired address) with `${tsrv2}` as fallback, then `bootm`. NAND 7.4, then NAND 6.18, are the fallbacks.
+2. Kernel: 7.4.0 (`../linux-ananas`), a uImage with appended DTB and an embedded OpenWrt initramfs.
    The rootfs is RAM: **nothing you change on the board survives a reboot** unless it is in the image.
 3. `/etc/rc.local` (baked in) waits 40 s, then runs `refbox apply /etc/refbox/scenarios/dual-ap-mon.scn`.
    After any reset the lab (both APs, 5 GHz monitor, country SG) comes back by itself in about a minute.
@@ -45,7 +45,7 @@ Scenarios live in `refbox/scenarios/` (baked into the image under `/etc/refbox/s
 ## Results so far (country SG, 2.4 GHz unless noted)
 - WPA2-PSK, WPA3-SAE (MFP), mixed, OWE (MFP): join OK, downlink 69-89 Mbit/s, uplink 44-61 Mbit/s, MCS 15 / 144 Mbit PHY.
 - 802.1X via hostapd internal EAP server: PEAP, TTLS, EAP-TLS OK with PMF; wrong password rejected.
-- 5 GHz: all four security modes join; **no valid throughput number yet** (every run was disturbed by a board reset).
+- 5 GHz (7.4.0): all four security modes join, downlink 82-102 Mbit/s, uplink 106-113 Mbit/s, MCS 15 / 144 Mbit PHY.
 - netem: wan-50ms ~53 ms avg, cellular ~84 ms, others as configured.
 
 ## Recovery
@@ -71,7 +71,7 @@ Scenarios live in `refbox/scenarios/` (baked into the image under `/etc/refbox/s
 
 ## NAND layout and boot order (flashed 2026-12-12)
 UBI on `ubi` (mtd0, 4096 LEBs of 504 KiB): `kernel` 21 LEB + `rootfs` 18 LEB (stock OpenWrt 6.18.35, last-resort fallback),
-`kernel74` 80 LEB (the 7.4-rc4 initramfs uImage, ~35 MB, includes the refbox overlay), `rootfs_data` 3893 LEB.
+`kernel74` 80 LEB (the 7.4.0 initramfs uImage, ~35 MB, includes the refbox overlay), `rootfs_data` 3893 LEB.
 U-Boot env (SPI, `/dev/mtd2`): `nand74=ubi part ubi && ubi read ${loadaddr} kernel74 && bootm ${loadaddr}`,
 `bootcmd=run tftp74; run nand74; run nandboot || run netboot`  (TFTP wins when the workstation serves `tetra-74.bin`; otherwise NAND 7.4; otherwise 6.18).
 Edit the env from Linux: `echo "/dev/mtd2 0x0 0x10000 0x10000" > /tmp/fw_env.config; fw_setenv -c /tmp/fw_env.config ...`

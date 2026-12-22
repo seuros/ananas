@@ -1,4 +1,4 @@
-From 78919439c22af0022cd44d5d0bcfffbf6012fa79 Mon Sep 17 00:00:00 2001
+From 2bd4762968f635a73e4ac50791fe1470cc624a8d Mon Sep 17 00:00:00 2001
 From: Abdelkader Boudih <openwrt@seuros.com>
 Date: Fri, 11 Dec 2026 09:00:37 +0000
 Subject: [PATCH 06/41] ath79: import OpenWrt files overlay (bring-up only)
@@ -979,7 +979,7 @@ index 000000000000..3ec8e519de2c
 +MODULE_LICENSE("GPL v2");
 diff --git a/drivers/mtd/nand/raw/ar934x_nand.c b/drivers/mtd/nand/raw/ar934x_nand.c
 new file mode 100644
-index 000000000000..f37ea7181416
+index 000000000000..ba51ad3cdea5
 --- /dev/null
 +++ b/drivers/mtd/nand/raw/ar934x_nand.c
 @@ -0,0 +1,1749 @@
@@ -1409,7 +1409,7 @@ index 000000000000..f37ea7181416
 +			a0 |= ((page_addr >> 8) & 0xff) << 16;
 +			a0 |= ((page_addr >> 16) & 0xff) << 24;
 +		} else {
-+			a0 = column & 0x0FFF;
++			a0 = column & 0xffff;
 +			a0 |= (page_addr & 0xffff) << 16;
 +
 +			if (nfc->addr_count0 > 4)

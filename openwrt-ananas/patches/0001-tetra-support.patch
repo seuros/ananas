@@ -474,7 +474,7 @@ index 8ebf8c7226..011faa4734 100644
  			status = "disabled";
  		};
 diff --git a/target/linux/ath79/files/drivers/mtd/nand/raw/ar934x_nand.c b/target/linux/ath79/files/drivers/mtd/nand/raw/ar934x_nand.c
-index 51de785d9a..fd41d7aaf7 100644
+index 51de785d9a..3903b49869 100644
 --- a/target/linux/ath79/files/drivers/mtd/nand/raw/ar934x_nand.c
 +++ b/target/linux/ath79/files/drivers/mtd/nand/raw/ar934x_nand.c
 @@ -145,16 +145,27 @@
@@ -537,6 +537,15 @@ index 51de785d9a..fd41d7aaf7 100644
  	} else if (page_addr != -1) {
  		/* SEQIN, READ0, etc.. */
  
+@@ -406,7 +423,7 @@ static void ar934x_nfc_get_addr(struct ar934x_nfc *nfc, int column,
+ 			a0 |= ((page_addr >> 8) & 0xff) << 16;
+ 			a0 |= ((page_addr >> 16) & 0xff) << 24;
+ 		} else {
+-			a0 = column & 0x0FFF;
++			a0 = column & 0xffff;
+ 			a0 |= (page_addr & 0xffff) << 16;
+ 
+ 			if (nfc->addr_count0 > 4)
 @@ -506,21 +523,65 @@ retry:
  	return err;
  }

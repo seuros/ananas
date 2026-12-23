@@ -5,7 +5,8 @@
 # Usage:
 #   refbox radios
 #   refbox ap   <wmac|pcie> <ssid> <chan> [psk]   # hostapd + subnet/DHCP/ssh/iperf3
-#       env: REFBOX_SEC=psk|sae|mixed|owe|open|eap (radius=internal | radius=<ip:port> radius_secret=<s>), REFBOX_PMF=1 (required) | opt (optional), REFBOX_CC=<country, default MA>
+#       env: REFBOX_SEC=psk|sae|sae-ext|mixed|owe|open|eap|eap3|eap192 (radius=internal | radius=<ip:port> radius_secret=<s>), REFBOX_PMF=1 (required) | opt (optional), REFBOX_PWE=0|1|2 (SAE hunt-and-peck|H2E|both, default 2), REFBOX_CC=<country, default MA>
+#       SAE-PK: sec=sae with psk=<password>|pk=<m>:<key> (hostapd sae_pk_gen output)
 #       subnets: wmac 10.20.0.0/24, pcie 10.21.0.0/24
 #   refbox mon  <wmac|pcie> <chan>                # monitor VAP "mon-<radio>"
 #   refbox capture <iface> <host:port> [snaplen]  # raw pcap over TCP
@@ -64,14 +65,26 @@ cmd_ap() {
 		echo "ctrl_interface=/var/run/hostapd"
 		case "${REFBOX_SEC:-psk}" in
 		sae)   echo "wpa=2"; echo "wpa_key_mgmt=SAE"; echo "rsn_pairwise=CCMP"
-		       echo "sae_password=$psk"; echo "ieee80211w=2"; echo "sae_require_mfp=1" ;;
+		       echo "sae_password=$psk"; echo "ieee80211w=2"; echo "sae_require_mfp=1"; echo "sae_pwe=${REFBOX_PWE:-2}" ;;
+		sae-ext) # SAE-EXT-KEY (AKM 24): group 20, H2E only, GCMP-256 (ath9k: mac80211 software crypto)
+		       echo "wpa=2"; echo "wpa_key_mgmt=SAE-EXT-KEY"; echo "rsn_pairwise=GCMP-256"
+		       echo "sae_password=$psk"; echo "sae_groups=20"; echo "sae_pwe=1"
+		       echo "ieee80211w=2"; echo "group_mgmt_cipher=BIP-GMAC-256" ;;
 		mixed) echo "wpa=2"; echo "wpa_key_mgmt=WPA-PSK SAE"; echo "rsn_pairwise=CCMP"
-		       echo "wpa_passphrase=$psk"; echo "sae_password=$psk"; echo "ieee80211w=1" ;;
+		       echo "wpa_passphrase=$psk"; echo "sae_password=$psk"; echo "ieee80211w=1"; echo "sae_pwe=${REFBOX_PWE:-2}" ;;
 		owe)   echo "wpa=2"; echo "wpa_key_mgmt=OWE"; echo "rsn_pairwise=CCMP"; echo "ieee80211w=2" ;;
 		open)  : ;;
-		eap)   echo "wpa=2"; echo "wpa_key_mgmt=WPA-EAP"; echo "rsn_pairwise=CCMP"; echo "ieee8021x=1"
-		       echo "nas_identifier=refbox-$r"
-		       case "${REFBOX_PMF:-0}" in 1) echo "ieee80211w=2" ;; opt) echo "ieee80211w=1" ;; esac
+		eap|eap3|eap192)
+		       echo "wpa=2"; echo "ieee8021x=1"; echo "nas_identifier=refbox-$r"
+		       case "$REFBOX_SEC" in
+		       eap)    echo "wpa_key_mgmt=WPA-EAP"; echo "rsn_pairwise=CCMP"
+		               case "${REFBOX_PMF:-0}" in 1) echo "ieee80211w=2" ;; opt) echo "ieee80211w=1" ;; esac ;;
+		       eap3)   # WPA3-Enterprise only mode: PMF required, SHA-256 AKM
+		               echo "wpa_key_mgmt=WPA-EAP WPA-EAP-SHA256"; echo "rsn_pairwise=CCMP"; echo "ieee80211w=2" ;;
+		       eap192) # WPA3-Enterprise 192-bit (Suite-B-192): EAP-TLS with P-384 certs only
+		               echo "wpa_key_mgmt=WPA-EAP-SUITE-B-192"; echo "rsn_pairwise=GCMP-256"; echo "group_cipher=GCMP-256"
+		               echo "group_mgmt_cipher=BIP-GMAC-256"; echo "ieee80211w=2"; echo "openssl_ciphers=ECDHE-ECDSA-AES256-GCM-SHA384" ;;
+		       esac
 		       if [ "${REFBOX_RADIUS:-internal}" = internal ]; then
 		           # built-in EAP server: files pushed by ext/eap/deploy-internal.sh (RAM only, not in the image)
 		           echo "eap_server=1"; echo "eap_user_file=/etc/refbox/eap/hostapd.eap_user"
@@ -229,7 +242,7 @@ cmd_mesh() {
 # ---- scenarios -------------------------------------------------------------
 # Scenario file: one directive per line, '#' comments.
 #   name <id>                      country <CC>
-#   ap <wmac|pcie> <ssid> <chan> [psk=<p>] [pmf=0|opt|1] [sec=psk|sae|mixed|owe|open]
+#   ap <wmac|pcie> <ssid> <chan> [psk=<p>] [pmf=0|opt|1] [pwe=0|1|2] [sec=psk|sae|sae-ext|mixed|owe|open|eap|eap3|eap192]
 #   mon <wmac|pcie> <chan>         capture <iface> <host:port> [snaplen]
 cmd_apply() {
 	scn=$1; [ -f "$scn" ] || { echo "no scenario $scn" >&2; return 1; }
@@ -255,10 +268,10 @@ apply_lines() { # $1 file $2 log ; returns non-zero on first failing directive
 	cc=$(awk '$1=="country"{print $2}' "$1"); [ -n "$cc" ] && { iw reg set "$cc"; sleep 2; }
 	while read -r d a b c rest; do
 		case "$d" in ''|\#*|name|country) continue ;; esac
-		pmf=0; psk=; sec=psk; wds=0; radius=internal; rsec=; ht=20
-		for kv in $rest $c; do case "$kv" in psk=*) psk=${kv#psk=} ;; pmf=*) pmf=${kv#pmf=} ;; sec=*) sec=${kv#sec=} ;; wds=*) wds=${kv#wds=} ;; ht=*) ht=${kv#ht=} ;; radius=*) radius=${kv#radius=} ;; radius_secret=*) rsec=${kv#radius_secret=} ;; esac; done
+		pmf=0; psk=; sec=psk; wds=0; radius=internal; rsec=; ht=20; pwe=2
+		for kv in $rest $c; do case "$kv" in psk=*) psk=${kv#psk=} ;; pmf=*) pmf=${kv#pmf=} ;; sec=*) sec=${kv#sec=} ;; wds=*) wds=${kv#wds=} ;; ht=*) ht=${kv#ht=} ;; pwe=*) pwe=${kv#pwe=} ;; radius=*) radius=${kv#radius=} ;; radius_secret=*) rsec=${kv#radius_secret=} ;; esac; done
 		case "$d" in
-		ap)  REFBOX_CC=${cc:-MA} REFBOX_PMF=$pmf REFBOX_SEC=$sec REFBOX_WDS=$wds REFBOX_HT=$ht REFBOX_RADIUS=$radius REFBOX_RSECRET=$rsec cmd_ap "$a" "$b" "${c%%=*}" "$psk" >>"$2" 2>&1 ;;
+		ap)  REFBOX_CC=${cc:-MA} REFBOX_PMF=$pmf REFBOX_SEC=$sec REFBOX_WDS=$wds REFBOX_HT=$ht REFBOX_PWE=$pwe REFBOX_RADIUS=$radius REFBOX_RSECRET=$rsec cmd_ap "$a" "$b" "${c%%=*}" "$psk" >>"$2" 2>&1 ;;
 		mon) cmd_mon "$a" "$b" >>"$2" 2>&1 ;;
 		capture) cmd_capture "$a" "$b" "$c" >>"$2" 2>&1 ;;
 		sta)  cmd_sta "$a" "$b" $c $rest >>"$2" 2>&1 ;;

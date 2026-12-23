@@ -1,0 +1,66 @@
+#!/bin/bash
+# Workstation side: WPA3 modes NetworkManager cannot request, tested with a bare wpa_supplicant on wlo1.
+# Usage: wpastest <sae-ext|sae-pk> [2g|5g] [outfile]
+#   sae-ext  SAE-EXT-KEY (AKM 24), group 20, H2E, GCMP-256
+#   sae-pk   SAE-PK only (sae_pk=1). SAEPK=<file> holds the sae_password=<pw>|pk=<m>:<key> line printed by
+#            hostapd's sae_pk_gen for the SSID under test (refbox-2g or refbox-5g).
+# Needs: sudo (wpa_supplicant, ip), iperf3, ssh root@$BOARD. NM releases wlo1 for the test and gets it back on exit.
+# While associated the board is queried over the lab link ($net.1), not the LAN.
+set -u
+mode=${1:?usage: wpastest <sae-ext|sae-pk> [2g|5g] [outfile]}; band=${2:-5g}
+BOARD=${BOARD:-192.168.3.240}; IF=${IF:-wlo1}; HOME_CON=${HOME_CON:-NoNetwork}; PSK=${PSK:-refbox-test-psk}
+OUT=${3:-${CAPTURES:-.}/wpastest-$mode-$band-$(date -u +%Y%m%dT%H%M%SZ).txt}
+if [ "$band" = 2g ]; then ssid=refbox-2g; net=10.20.0; else ssid=refbox-5g; net=10.21.0; fi
+run=$(mktemp -d); conf=$run/wpas.conf; wlog=$run/wpas.log
+# the board's host key changes every boot (RAM rootfs)
+sb() { ssh -o ConnectTimeout=8 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@"$1" "${@:2}"; }
+log() { echo "$*" | tee -a "$OUT"; }
+cleanup() {
+	sudo -n pkill -f "wpa_supplicant -i $IF -c $conf" 2>/dev/null; sudo -n ip addr flush dev "$IF" 2>/dev/null
+	nmcli dev set "$IF" managed yes; sleep 2; nmcli con up "$HOME_CON" >/dev/null 2>&1; sudo -n rm -rf "$run"
+}
+trap cleanup EXIT
+case $mode in
+sae-ext)
+	apsec="psk=$PSK sec=sae-ext"
+	net_block="key_mgmt=SAE-EXT-KEY
+  sae_password=\"$PSK\"
+  pairwise=GCMP-256
+  group=GCMP-256 CCMP
+  group_mgmt=BIP-GMAC-256"
+	glob="sae_pwe=1" ;;
+sae-pk)
+	full=$(sed -n 's/^sae_password=//p' "${SAEPK:?SAEPK=<sae_pk_gen output file> required}")
+	[ -n "$full" ] || { echo "no sae_password= line in $SAEPK" >&2; exit 1; }
+	apsec="psk=$full sec=sae"
+	net_block="key_mgmt=SAE
+  sae_password=\"${full%%|*}\"
+  sae_pk=1"
+	glob="sae_pwe=2" ;;
+*) echo "unknown mode $mode" >&2; exit 1 ;;
+esac
+# the AP under test carries the mode, the other radio keeps plain SAE
+if [ "$band" = 2g ]; then other="ap pcie refbox-5g 36 psk=$PSK sec=sae"; this="ap wmac refbox-2g 6 $apsec"
+else other="ap wmac refbox-2g 6 psk=$PSK sec=sae"; this="ap pcie refbox-5g 36 $apsec"; fi
+R=$(printf 'name wt-%s\ncountry SG\n%s\n%s\n' "$mode" "$this" "$other" | sb "$BOARD" 'mkdir -p /root/scn; cat > /root/scn/wt.scn; refbox apply /root/scn/wt.scn' | tail -1)
+log "== wpastest $mode/$band $(date -u +%FT%TZ) scenario -> $R"
+umask 077
+printf '%s\nnetwork={\n  ssid="%s"\n  %s\n  ieee80211w=2\n}\n' "$glob" "$ssid" "$net_block" > "$conf"
+nmcli dev set "$IF" managed no; sleep 2
+t0=$(date +%s.%N)
+sudo -n wpa_supplicant -i "$IF" -c "$conf" -B -f "$wlog" -dd || { log "$mode/$band: wpa_supplicant failed to start"; exit 1; }
+sleep 1; sudo -n chmod 644 "$wlog"
+for _ in $(seq 1 30); do grep -q CTRL-EVENT-CONNECTED "$wlog" && break; sleep 1; done
+if ! grep -q CTRL-EVENT-CONNECTED "$wlog"; then
+	log "$mode/$band: CONNECT FAILED | $(grep -E 'skip - |ASSOC-REJECT|SAE.*(fail|reject)' "$wlog" | tail -2 | tr '\n' ';')"; exit 1
+fi
+t1=$(date +%s.%N)
+pk=; [ "$mode" = sae-pk ] && pk=" sae_pk=$(grep -qE 'SAE-PK: (Valid|Fingerprint)' "$wlog" && echo verified || echo NOT-SEEN)"
+sudo -n ip addr add "$net.199/24" dev "$IF"
+ping -c3 -W1 -q "$net.1" >/dev/null 2>&1   # ARP warm-up
+lat=$(ping -c3 -W1 -q "$net.1" 2>/dev/null | awk -F/ '/rtt/{print $5" ms avg"}')
+bw() { timeout 25 iperf3 -c "$net.1" -t 5 "$@" -J 2>/dev/null | python3 -I -c 'import sys,json;d=json.load(sys.stdin);print("%.1f"%(d["end"]["sum_received"]["bits_per_second"]/1e6))' 2>/dev/null; }
+up=$(bw); dn=$(bw -R)
+ap=ap-$([ "$band" = 2g ] && echo wmac || echo pcie)
+st=$(sb "$net.1" "hostapd_cli -i $ap all_sta | grep -E '^(AKMSuiteSelector|dot11RSNAStatsSelectedPairwiseCipher)=' | tr '\n' ';'; iw dev $ap station dump | grep -E 'MFP|tx bitrate' | tr -s '\t ' ' ' | tr '\n' ';'; echo board_uptime=\$(cut -d. -f1 /proc/uptime)s" 2>/dev/null)
+log "$mode/$band: OK join=$(printf %.1f "$(echo "$t1 - $t0" | bc)")s$pk rtt=${lat:-?} up=${up:-?}Mbit down=${dn:-?}Mbit | ${st:-board UNREACHABLE}"

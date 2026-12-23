@@ -25,20 +25,27 @@ the real board unless it says "untested".
 ## refbox (on the board, `/usr/bin/refbox`; source `refbox/refbox`)
     refbox radios                       # wmac -> phyX, pcie -> phyY (by bus, numbering changes between boots)
     refbox apply <scenario>             # atomic: stop, apply, verify APs ENABLED, snapshot before/after, manifest, rollback
-    refbox ap wmac <ssid> <chan> psk=.. sec=psk|sae|mixed|owe|open|eap pmf=0|opt|1 wds=1 [radius=internal|ip:port radius_secret=..]
+    refbox ap wmac <ssid> <chan> psk=.. sec=psk|sae|sae-ext|mixed|owe|open|eap|eap3|eap192 pmf=0|opt|1 pwe=0|1|2 wds=1 [radius=internal|ip:port radius_secret=..]
     refbox mon pcie <chan>; refbox capture mon-pcie <host:port> [snaplen]
     refbox sta|ibss|mesh ...            # modes added, UNTESTED (need a partner AP on the same band)
     refbox netem <iface> clean|wan-50ms|lossy-1pct|lossy-5pct|reorder|cellular|bufferbloat|show   # egress only
     refbox snapshot <dir>; refbox stop
+WPA3: `sae`/`mixed` H2E per `pwe` (default 2 = both); `sae-ext` = SAE-EXT-KEY, group 20, H2E, GCMP-256; `eap3` = WPA-EAP-SHA256 + PMF
+required; `eap192` = Suite-B-192, EAP-TLS with P-384 certs, GCMP-256. SAE-PK: `sec=sae psk=<pw>|pk=<m>:<key>` from hostapd's
+`sae_pk_gen` (wpad is built with `CONFIG_SAE_PK`). ath9k has no GCMP or beacon protection in hardware: GCMP-256 runs in
+mac80211 software, beacon protection is not available.
 Each AP gets its own lab subnet with DHCP (wmac 10.20.0.0/24, pcie 10.21.0.0/24, board = .1) and an iperf3 server.
 Run records: `/tmp/refbox/runs/<utc>-<name>/{scenario,before,after,apply.log,manifest.json,status}`.
 Scenarios live in `refbox/scenarios/` (baked into the image under `/etc/refbox/scenarios`).
 
 ## Test drivers (workstation)
-- `refbox/clienttest`: security matrix with the workstation WiFi (`wlo1`) as client: psk / sae / mixed / owe on both bands,
-  join time, rtt, iperf3 up/down, MFP. `SECS="sae owe" ./clienttest [outfile]`. Always returns `wlo1` to `$HOME_CON`.
+- `refbox/clienttest`: security matrix with the workstation WiFi (`wlo1`) as client: psk / sae / sae-h2e / mixed / owe on both
+  bands, join time, rtt, iperf3 up/down, MFP, negotiated AKM and cipher. `SECS="sae owe" ./clienttest [outfile]`.
+  Always returns `wlo1` to `$HOME_CON`.
+- `refbox/wpastest <sae-ext|sae-pk> [2g|5g]`: modes NetworkManager cannot request, with a bare `wpa_supplicant` (sudo).
+  `sae-pk` needs `SAEPK=<sae_pk_gen output>` for the SSID under test. NM gets `wlo1` back on exit.
 - `refbox/ext/eap/`: 802.1X. `deploy-internal.sh` makes the throwaway ECDSA PKI and pushes it to the board (RAM), then
-  `eap-matrix.sh` runs PEAP / TTLS / EAP-TLS / wrong-password. `gen-certs.sh`, `run-radiusd.sh` and the templates are the
+  `eap-matrix.sh` runs PEAP / TTLS / EAP-TLS / wrong-password; `SEC=eap3` (WPA3-Enterprise) or `SEC=eap192` (EAP-TLS only). `gen-certs.sh`, `run-radiusd.sh` and the templates are the
   FreeRADIUS kit for an external server (FreeRADIUS is **not installed** here; untested).
 - Impairment: `refbox netem ap-wmac wan-50ms` etc. while a client pings/iperfs through the AP.
 
@@ -46,6 +53,8 @@ Scenarios live in `refbox/scenarios/` (baked into the image under `/etc/refbox/s
 - WPA2-PSK, WPA3-SAE (MFP), mixed, OWE (MFP): join OK, downlink 69-89 Mbit/s, uplink 44-61 Mbit/s, MCS 15 / 144 Mbit PHY.
 - 802.1X via hostapd internal EAP server: PEAP, TTLS, EAP-TLS OK with PMF; wrong password rejected.
 - 5 GHz (7.4.0): all four security modes join, downlink 82-102 Mbit/s, uplink 106-113 Mbit/s, MCS 15 / 144 Mbit PHY.
+- WPA3 (7.4.0, both bands unless noted): SAE H2E-only, SAE-EXT-KEY (AKM 24, GCMP-256), SAE-PK (5 GHz), WPA3-Enterprise
+  (AKM 5) and 192-bit (AKM 12, GCMP-256, 2.4 GHz) join. GCMP-256 is software crypto: ~20 Mbit/s vs ~100 with CCMP.
 - netem: wan-50ms ~53 ms avg, cellular ~84 ms, others as configured.
 
 ## Recovery

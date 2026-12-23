@@ -241,6 +241,34 @@ index 0000000000..56bbad755b
 + 
 + 	if (AR_SREV_9330(ah))
 +
+diff --git a/package/network/services/hostapd/files/hostapd-full.config b/package/network/services/hostapd/files/hostapd-full.config
+index 100cd92c54..3ea14df7bf 100644
+--- a/package/network/services/hostapd/files/hostapd-full.config
++++ b/package/network/services/hostapd/files/hostapd-full.config
+@@ -383,6 +383,9 @@ CONFIG_TAXONOMY=y
+ # Experimental implementation of draft-harkins-owe-07.txt
+ #CONFIG_OWE=y
+ 
++# SAE-PK (SAE public key, AP authentication for WPA3-Personal)
++CONFIG_SAE_PK=y
++
+ # Airtime policy support
+ CONFIG_AIRTIME_POLICY=y
+ 
+diff --git a/package/network/services/hostapd/files/wpa_supplicant-full.config b/package/network/services/hostapd/files/wpa_supplicant-full.config
+index 1b00f1aab1..5051cd1583 100644
+--- a/package/network/services/hostapd/files/wpa_supplicant-full.config
++++ b/package/network/services/hostapd/files/wpa_supplicant-full.config
+@@ -248,6 +248,9 @@ CONFIG_CTRL_IFACE=y
+ # Simultaneous Authentication of Equals (SAE), WPA3-Personal
+ #CONFIG_SAE=y
+ 
++# SAE-PK (SAE public key)
++CONFIG_SAE_PK=y
++
+ # Disable scan result processing (ap_mode=1) to save code size by about 1 kB.
+ # This can be used if ap_scan=1 mode is never enabled.
+ #CONFIG_NO_SCAN_PROCESSING=y
 diff --git a/target/linux/ath79/dts/ar9344_hak5_pineapple-tetra.dts b/target/linux/ath79/dts/ar9344_hak5_pineapple-tetra.dts
 new file mode 100644
 index 0000000000..e4d006dad0

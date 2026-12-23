@@ -1,7 +1,7 @@
 #!/bin/sh
 # gen-certs.sh - throwaway EAP PKI for the refbox workstation RADIUS lab.
 #
-# Everything is ECDSA P-256, valid 30 days, written under run/pki:
+# Everything is ECDSA P-384 / SHA-384 (Suite-B-192 capable), valid 30 days, written under run/pki:
 #   ca.crt / ca.key              lab CA (private key never leaves the workstation)
 #   server.crt / server.key      RADIUS server cert, CN radius.refbox.lab,
 #                                SANs: radius.refbox.lab, refbox, $REFBOX_RADIUS_ADDR, 127.0.0.1
@@ -51,7 +51,7 @@ usage: $0 [--force]
   (no args)  create run/pki if absent or complete; do nothing if already complete
   --force    delete run/pki and recreate every certificate and the CRL
 
-Certificates are ECDSA P-256, valid for 30 days.
+Certificates are ECDSA P-384 / SHA-384, valid for 30 days.
 EOF
 }
 
@@ -120,7 +120,7 @@ database      = $CA/index.txt
 new_certs_dir = $CA/newcerts
 serial        = $CA/serial
 crlnumber     = $CA/crlnumber
-default_md    = sha256
+default_md    = sha384
 default_days  = 30
 default_crl_days = 30
 policy        = policy_any
@@ -154,7 +154,7 @@ authorityKeyIdentifier = keyid,issuer
 EOF
 
 echo "generating lab CA"
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
 	-keyout "$PKI/ca.key" -out "$PKI/ca.crt" -days 30 \
 	-subj "/CN=refbox lab CA/O=refbox" \
 	-addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
@@ -173,7 +173,7 @@ ca_run() { # openssl ca writes progress to stderr even under -quiet; show it onl
 
 issue() { # $1=CN $2=basename $3=extensions section
 	cn=$1; base=$2; ext=$3
-	openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+	openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
 		-keyout "$PKI/$base.key" -out "$PKI/$base.csr" \
 		-subj "/CN=$cn/O=refbox lab" >/dev/null
 	ca_run -config "$CA/ca.cnf" -batch -notext -quiet \

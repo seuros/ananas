@@ -5,7 +5,7 @@
 #   auth  UDP 18120      acct  UDP 18121      (no root, no system raddb touched)
 #
 # What it does, in order:
-#   1. gen-certs.sh if run/pki is missing (30-day ECDSA P-256 lab PKI)
+#   1. gen-certs.sh if run/pki is missing (30-day ECDSA P-384 lab PKI)
 #   2. create run/secret and run/passwords once, then reuse them
 #   3. copy the distro raddb to run/raddb (first run, or REFBOX_RESEED=1)
 #   4. render clients.conf / users / mods-enabled/eap / sites-enabled/default

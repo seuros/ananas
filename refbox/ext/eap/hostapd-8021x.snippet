@@ -14,8 +14,9 @@
 #
 # Security model: WPA2-Enterprise = CCMP + 802.1X. PMF is optional here
 # (ieee80211w=1); the FreeBSD dev will want a second scenario with ieee80211w=2
-# to exercise PMF-required EAP reauth. WPA3-Enterprise (GCMP-256) is out of
-# scope for this board's ath9k driver.
+# to exercise PMF-required EAP reauth. WPA3-Enterprise: refbox sec=eap3
+# (WPA-EAP-SHA256, PMF required) and sec=eap192 (Suite-B-192, GCMP-256 in
+# mac80211 software crypto on ath9k).
 
 wpa=2
 wpa_key_mgmt=WPA-EAP
